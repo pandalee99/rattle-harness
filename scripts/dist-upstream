@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Package the pinned upstream compiler or the optional standalone proof tools.
+# Run after scripts/bootstrap. The compiler archive is extracted in rattle/rattle/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+repo=$PWD
+source_dir=$(realpath "${RATTLE_SOURCE:-$repo/../rattle}")
+rattle=$source_dir/rattle
+pin=3237c1496bb7566637d2bacf51c67d8c984d4e56
+kind=${1:-all}
+if [[ $# -gt 1 || ! $kind =~ ^(all|compiler|tools|source)$ ]]; then
+    echo 'Usage: scripts/dist-upstream [compiler|tools|source|all]' >&2
+    exit 2
+fi
+if [[ $(git -C "$source_dir" rev-parse HEAD) != "$pin" ]]; then
+    echo "Expected Rattle at $pin" >&2
+    exit 3
+fi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if [[ $kind == source || $kind == all ]]; then
+    bundle="rattle-upstream-${pin:0:8}.bundle"
+    mkdir -p dist
+    # Export only the pinned public history. No local branches, build
+    # files, Git configuration or URL of the original remote are included.
+    # Verification inside a shallow checkout can miss an absent parent.
+    # Exercise the same independent clone and history check as the recipient.
+    if ! git -C "$source_dir" bundle create "$tmp/$bundle" HEAD ||
+        ! git -C "$source_dir" bundle verify "$tmp/$bundle" ||
+        [[ $(git bundle list-heads "$tmp/$bundle") != "$pin HEAD" ]] ||
+        ! git clone -q --no-checkout -- "$tmp/$bundle" "$tmp/verify" ||
+        [[ $(git -C "$tmp/verify" rev-parse HEAD) != "$pin" ]] ||
+        ! git -C "$tmp/verify" fsck --full; then
+        echo "Cannot reproduce $pin from the bundle. Check the upstream checkout and its complete history." >&2
+        exit 3
+    fi
+    (cd "$tmp" && sha256sum "$bundle" | tee "$bundle.sha256")
+    mv -f "$tmp/$bundle" "$tmp/$bundle.sha256" dist/
+    if [[ $kind == source ]]; then exit 0; fi
+fi
+if [[ -f $rattle/build/notices/README.md ]]; then
+    cp -R "$rattle/build/notices" "$tmp/notices"
+else
+    # Upstream collects licensing files via synthetic Cargo projects. An
+    # unlocked metadata call cannot resolve yanked serde_core 1.0.229. Give
+    # only that scratch project the original lock. Keep the checkout intact.
+    export RH_NOTICE_OUTPUT=$tmp/notices
+    program=$(sed \
+        -e 's|out=$PWD/build/notices |out=$RH_NOTICE_OUTPUT |' \
+        -e '/^  manifest=$(cargo metadata/i\  if [[ $1 == serde_core && $2 == 1.0.229 ]]; then install -m 644 Cargo.lock "$work/fetch"; fi' \
+        "$rattle/bootstrap/notices.sh")
+    [[ $program == *'out=$RH_NOTICE_OUTPUT '* ]] || { echo 'Unrecognized notices script' >&2; exit 3; }
+    bash -c "$program" "$rattle/bootstrap/notices.sh"
+fi
+for file in README.md antt/LICENSE rattle/LICENSE toolchain/COPYRIGHT-library.html; do
+    test -s "$tmp/notices/$file"
+done
+
+if [[ $kind != tools ]]; then
+    install -D -m 755 "$rattle/build/rattle" "$tmp/build/rattle"
+    cp -R "$tmp/notices" "$tmp/build/"
+    scripts/archive "rattle-${pin:0:8}-linux-x86_64" "$tmp" build
+fi
+
+if [[ $kind != compiler ]]; then
+    name="rattle-proof-tools-${pin:0:8}-linux-x86_64"
+    dest=$tmp/$name
+    mkdir -p "$dest"/{bin,antt/lib/native,schedule/src}
+    (
+        cd "$rattle"
+        source bootstrap/steps.sh
+        # Same allocator and Rust toolchain as the bootstrap's antt executable.
+        env -C ../antt cargo build --release --offline --locked --package antt-core --target "$musl" \
+            --config "resolver.lockfile-path='$PWD/build/cargo/antt/Cargo.lock'" \
+            --config "patch.crates-io.mimalloc.path='$PWD/bootstrap/image/for-antt'"
+        require_same_crates build/cargo/antt/Cargo.lock
+        install -m 755 build/cargo/release/antt build/cargo/"$musl"/release/antt-core "$dest/bin/"
+    )
+    cp -R "$tmp/notices" "$dest/"
+    cp "$source_dir"/{LICENSE,NOTICE} "$dest/antt/"
+    cp -RL "$source_dir/antt/lib"/{src,antt-project.json} "$dest/antt/lib/"
+    cp -RL "$source_dir/antt/lib/native"/{src,antt-project.json} "$dest/antt/lib/native/"
+    (cd examples && cp --parents -t "$dest" gate/antt-project.json gate/src/Lib.antt)
+    cp verification/bazel-project.json "$dest/schedule/antt-project.json"
+    cp verification/statements.json "$dest/schedule/"
+    cp policy/specs/Schedule.antt "$dest/schedule/src/Lib.antt"
+    cp LICENSE NOTICE "$dest/"
+    cp docs/proof-tools.md "$dest/README.md"
+    export ANTT="$dest/bin/antt" ANTT_CORE="$dest/bin/antt-core"
+    host/rattle-test verify --antt "$dest/gate" --show Gate.has-proof -q
+    host/rattle-test verify --antt "$dest/schedule" --expect "$dest/schedule/statements.json" -q
+    scripts/archive "$name" "$tmp" "$name"
+fi

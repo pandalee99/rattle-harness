@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+load("//bazel:defs.bzl", "rattle_harness_test")
+
+rattle_library(
+    name = "broken",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_harness_test(
+    name = "broken_test",
+    size = "small",
+    crate = ":broken",
+)

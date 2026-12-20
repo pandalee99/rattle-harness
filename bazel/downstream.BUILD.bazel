@@ -1,0 +1,58 @@
+# Consumed as a BUILD file by check_rules.py in a fresh Bzlmod root.
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+load("@rattle_harness//bazel:defs.bzl", "rattle_harness_test")
+
+rattle_library(
+    name = "wallet",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "original.v1",
+    size = "small",
+    crate = ":wallet",
+    tags = ["manual"],
+)
+
+# Exercise spaces, apostrophes and a name that isn't a valid Rattle identifier.
+rattle_harness_test(
+    name = "7 payments' snapshot",
+    size = "small",
+    crate = ":wallet",
+    data = ["balance fixture.txt"],
+    env = {"BALANCE_FILE": "balance fixture.txt"},
+    shard_count = 3,
+)
+
+rattle_harness_test(
+    name = "reused",
+    size = "small",
+    crate = ":wallet",
+    data = ["balance fixture.txt"],
+    env = {"BALANCE_FILE": "balance fixture.txt"},
+    native_test = ":original.v1",
+)
+
+rattle_harness_test(
+    name = "upstream",
+    size = "small",
+    crate = "@rattle//tests/runner/headers",
+    native_test = "@rattle//tests/runner/headers:headers_test",
+)
+
+rattle_harness_test(
+    name = "replay",
+    size = "small",
+    args = [
+        "--exact",
+        "wallet::returns_zero",
+        "--exact",
+        "wallet::rejects_duplicate",
+        "--state",
+        "unused-on-replay.json",
+    ],
+    crate = ":wallet",
+    native_test = ":original.v1",
+    shard_count = 2,
+    tags = ["manual"],
+)

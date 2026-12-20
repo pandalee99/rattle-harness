@@ -1,0 +1,9 @@
+load("@rattle//bazel:antt.bzl", "antt_library")
+
+# src/Lib.antt is a symlink to the exact file used by Rattle's contracts.
+# Upstream's Bazel rule stages imported libraries at ../antt. The ordinary
+# project file points to the sibling checkout for direct AnTT invocations.
+antt_library(
+    name = "schedule",
+    project = "bazel-project.json",
+)

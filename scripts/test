@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# All local release checks. The separate downstream exercise uses a clean
+# Bazel output base and can be run independently with bazel/check_rules.py.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bazel=${BAZEL:-bazel}
+options=(--define=checked=off --run_validations --output_groups=default,_hidden_top_level_INTERNAL_)
+if [[ -n ${RATTLE_SOURCE:-} ]]; then
+    export RATTLE_SOURCE
+    RATTLE_SOURCE=$(realpath "$RATTLE_SOURCE")
+    options+=("--override_module=rattle=$RATTLE_SOURCE/rattle")
+fi
+scripts/check-schedule --both
+scripts/build
+export RT_ENGINE="$PWD/build/rattle_core" RT_GUARD="$PWD/build/rt-guard" RATTLE_TEST="$PWD/build/rattle-test"
+"$bazel" test "${options[@]}" --build --nocache_test_results --test_output=errors //...
+python3 -B -m unittest discover -s tests -v
+python3 -B tests/stress_guard.py -v
+python3 -B scripts/benchmark.py --compare --out "${RATTLE_EVIDENCE:-build}/compatibility.json"

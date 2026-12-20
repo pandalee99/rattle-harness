@@ -1,0 +1,50 @@
+//! Deliberate runtime failures. Rust dialect keeps assertion messages and locations.
+
+#![dialect(Rust)]
+
+#[test]
+fn wrong_balance() {
+    assert_eq!(12u32.checked_sub(3), Some(8));
+}
+
+#[test]
+fn unexpected_panic() {
+    panic!("payment service unavailable");
+}
+
+#[test]
+fn returned_status() -> u8 {
+    7
+}
+
+#[test]
+fn returned_error() -> Result<(), u8> {
+    Err(9)
+}
+
+#[test]
+#[should_panic(expected = "insufficient funds")]
+fn wrong_message() {
+    panic!("duplicate transaction");
+}
+
+#[test]
+#[should_panic]
+fn missing_panic() {}
+
+#[test]
+#[should_panic(expected = "expired")]
+fn expected_panic() {
+    panic!("card expired yesterday");
+}
+
+#[test]
+#[ignore = "run with a short timeout"]
+fn stalls() {
+    loop {}
+}
+
+#[test]
+fn still_runs() {
+    assert_eq!(12u32.checked_sub(3), Some(9));
+}

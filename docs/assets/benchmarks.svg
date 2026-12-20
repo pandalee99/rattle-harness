@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 796 264" width="796" height="264"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Time to run the same Rattle tests with four jobs</title>
+  <desc id="desc">Median times for the tiny suite measured in seconds, excluding build and proof.
+    At 32 tests the upstream runner took 0.032 and Harness took 0.080.
+    At 256 the times were 0.299 and 0.195. At 4,096 they were 4.720 and 2.182.
+    The bars show Harness time divided by the corresponding upstream time.</desc>
+  <rect width="796" height="264" rx="8" fill="#f3f7f9"/>
+  <g font-family="system-ui, sans-serif" font-size="19" fill="#17324c" style="font-variant-numeric:tabular-nums">
+    <g font-weight="700">
+      <text x="26" y="40">Tests</text>
+      <text x="223" y="40" text-anchor="end">Upstream</text>
+      <text x="362" y="40" text-anchor="end">Harness</text>
+      <text x="406" y="40">Time relative to upstream</text>
+    </g>
+    <g text-anchor="end">
+      <text x="86" y="94">32</text>
+      <text x="86" y="149">256</text>
+      <text x="86" y="204">4,096</text>
+      <text x="223" y="94">0.032 s</text>
+      <text x="223" y="149">0.299 s</text>
+      <text x="223" y="204">4.720 s</text>
+      <text x="362" y="94">0.080 s</text>
+      <text x="362" y="149">0.195 s</text>
+      <text x="362" y="204">2.182 s</text>
+    </g>
+    <path d="M406 60v158m216-158v158" fill="none" stroke="#50677d" stroke-opacity="0.35"/>
+    <g id="ratios" fill="#006e64">
+      <rect x="406" y="79" width="270" height="16"/>
+      <rect x="406" y="134" width="70.43" height="16"/>
+      <rect x="406" y="189" width="49.93" height="16"/>
+    </g>
+    <path d="M514 60v158" stroke="#17324c" stroke-width="2" stroke-dasharray="5 4"/>
+    <g text-anchor="middle" font-size="16" fill="#50677d">
+      <text x="406" y="242">0</text>
+      <text x="514" y="242" font-weight="700">1×</text>
+      <text x="622" y="242">2×</text>
+    </g>
+    <g text-anchor="end" font-weight="600" fill="#006e64">
+      <text x="769" y="94">2.50×</text>
+      <text x="769" y="149">0.65×</text>
+      <text x="769" y="204">0.46×</text>
+    </g>
+  </g>
+</svg>

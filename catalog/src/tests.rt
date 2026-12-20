@@ -1,0 +1,285 @@
+#![dialect(Rust)]
+
+use crate::{assertion, contains, decode_hex, glob, hex_pair, matches_module, panic_message, parse};
+
+#[test]
+fn a_match_requires_the_actual_bytes_at_the_proposed_offset() {
+    use crate::checks::matches_at;
+    assert!(matches_at(b"prefix\0suffix", b"\0suf", 6));
+    assert!(!matches_at(b"prefix\0suffix", b"\0suf", 7));
+    assert!(matches_at(b"abc", b"", 3));
+    assert!(!matches_at(b"abc", b"", 4));
+    assert!(!matches_at(b"abc", b"abcd", 0));
+    assert!(!matches_at(b"abc", b"a", usize::MAX));
+    assert!(!matches_module("app::", "app"));
+    assert!(!matches_module("ledger::record", "led"));
+    assert!(matches_module("app::io::read", "app::io"));
+}
+
+#[test]
+fn hex_transports_arbitrary_bytes() {
+    assert!(decode_hex("").unwrap().is_empty());
+    assert_eq!(decode_hex("ff000a41B7").unwrap(), vec![255u8, 0, 10, 65, 183]);
+    for bad in ["0", "00 0", "猫猫", "0x", "gg", "+1", "00zz"] {
+        assert!(decode_hex(bad).is_err());
+    }
+}
+
+#[test]
+fn compiler_records() {
+    let normal = parse("f000000000000001 stack::tests::starts_empty\n").unwrap();
+    assert_eq!(normal.id, 0xf000000000000001u64);
+    assert_eq!(normal.name.as_str(), "stack::tests::starts_empty");
+    assert!(!normal.ignored && !normal.panics && normal.expected.is_empty());
+
+    let ignored = parse("\tA  e::endless\tignored\r\n").unwrap();
+    assert_eq!(ignored.id, 10);
+    assert!(ignored.ignored && !ignored.panics && ignored.expected.is_empty());
+
+    let any = parse("0 e::silent panics ").unwrap();
+    assert!(any.panics && !any.ignored && any.expected.is_empty());
+
+    let exact = parse("FFFFFFFFFFFFFFFF e::crash panics 690a2A00Ff").unwrap();
+    assert_eq!(exact.id, u64::MAX);
+    assert!(exact.panics && !exact.ignored);
+    assert_eq!(exact.expected, vec![b'i', b'\n', b'*', 0, 255]);
+}
+
+#[test]
+fn compiler_path_components() {
+    assert!(parse("1 _package1::_test").is_ok());
+    assert!(parse("2 app::r#type::r#match").is_ok());
+    assert!(parse("3 app::item-2::test").is_ok());
+    assert!(parse("4 app::helper::block-1::test").is_ok());
+    assert!(parse("5 app::impl-Point::outer::block-1::inner").is_ok());
+    assert!(parse("6 app::impl-Ord-for-Point-as-By_X::check::block-1::inner").is_ok());
+    assert!(parse("7 app::unnamed-constant::block-1::inner").is_ok());
+    assert!(parse("8 app::unnamed-constant-2::block-1::inner").is_ok());
+    assert!(parse("9 app::unnamed-definition-12::block-1::inner").is_ok());
+}
+
+#[test]
+fn rejects_malformed_fields() {
+    for row in [
+        "",
+        "  ",
+        "0",
+        "00000000000000000 c::t",
+        "0x2 c::t",
+        "+1 c::t",
+        "-1 c::t",
+        "1_a c::t",
+        "g c::t",
+        "1 c::t io",
+        "1 c::t panics 0",
+        "1 c::t panics +a",
+        "1 c::t panics GG",
+        "1 c::t panics 0x00",
+        "1 c::t panics 00 11",
+        "1 c::t ignored panics",
+        "1 c::t panics ignored",
+        "1 c::t ignored reason",
+        "1 c::t\npanics aa",
+        "1 c::t\rignored",
+        "1 c::t\x0cignored",
+        "1 c::t\0",
+    ] {
+        assert!(parse(row).is_err());
+    }
+}
+
+#[test]
+fn rejects_malformed_paths() {
+    for row in [
+        "0 unqualified",
+        "0 ::t",
+        "0 c::",
+        "0 c:::t",
+        "0 c::::t",
+        "0 c::a::::b",
+        "0 9c::t",
+        "0 c::7",
+        "0 c::_",
+        "0 c::r#",
+        "0 c::item-0::t",
+        "0 c::item-1",
+        "0 c::block--1::t",
+        "0 c::impl-::t",
+        "0 c::impl-X--Y::t",
+        "0 c::impl-_X::t",
+        "0 c::impl-X-::t",
+        "0 c::impl-X!::t",
+        "0 c::impl-Point",
+        "0 c::unnamed-constant",
+        "0 c::unnamed-constant-1::t",
+        "0 c::unnamed-constant-02::t",
+        "0 c::unnamed-mistake::t",
+        "0 c::foo-bar::t",
+        "0 c::../../bin/sh",
+        "0 c::t;exit",
+        "0 c::t*",
+        "0 c::$(exec)",
+        "0 c::name=panics",
+        "0 c::t\x1b[0m",
+    ] {
+        assert!(parse(row).is_err());
+    }
+}
+
+fn digit(byte: u8) -> Option<u8> {
+    if byte >= b'0' && byte <= b'9' {
+        return Some(byte - b'0');
+    }
+    if byte >= b'A' && byte <= b'F' {
+        return Some(byte - b'A' + 10);
+    }
+    if byte >= b'a' && byte <= b'f' {
+        return Some(byte - b'a' + 10);
+    }
+    None
+}
+
+#[test]
+fn all_hex_pairs() {
+    for a in 0u16..256u16 {
+        for b in 0u16..256u16 {
+            let (high, low) = (a as u8, b as u8);
+            let reference = match (digit(high), digit(low)) {
+                (Some(h), Some(l)) => Some(h * 16 + l),
+                _ => None,
+            };
+            assert_eq!(hex_pair(high, low), reference);
+        }
+    }
+}
+
+fn payload(errors: &[u8], expected: &[u8]) {
+    assert_eq!(panic_message(errors).unwrap(), expected);
+}
+
+#[test]
+fn the_location_and_the_payload_come_from_the_same_marker() {
+    let raw = b"panicked at earlier:1:2:\nnoise\npanicked at src/foo.rt:39:7:\nactual\n";
+    let (message, location) = crate::panic_diagnostic(raw).unwrap();
+    assert_eq!(location.unwrap(), b"src/foo.rt:39:7");
+    assert_eq!(message, b"actual");
+    let after = b"panicked at foo:12:2:\nnoise\npanicked: other\n";
+    assert!(crate::panic_diagnostic(after).unwrap().1.is_none());
+}
+
+#[test]
+fn panic_headers_and_bytes() {
+    assert!(panic_message(b"").is_none());
+    assert!(panic_message(b"worker failed\n").is_none());
+    assert!(panic_message(b"panicked at missing-newline:").is_none());
+    assert!(panic_message(b"panicked at location:\n").is_none());
+    payload(b"panicked: \n", b"");
+    payload(b"panicked: failed", b"failed");
+    payload(b"panicked: failed\n\n", b"failed\n");
+    payload(b"panicked at file:10:4:\n\n", b"");
+    payload(b"\xff\0panicked at x:1:2:\na\0\xff\n", b"a\0\xff");
+    payload(b"panicked at a path:1:2:\nit is\n* here\n", b"it is\n* here");
+}
+
+#[test]
+fn panic_marker_priority() {
+    payload(b"worker panicked: bogus\npanicked at f:1:1:\nactual\n", b"actual");
+    payload(b"panicked: first\npanicked: last\n", b"last");
+    payload(b"panicked: actual\nworker panicked: suffix\n", b"actual\nworker panicked: suffix");
+    payload(b"worker panicked: first panicked: second\n", b"first panicked: second");
+    payload(b"panicked at broken\npanicked: valid\n", b"valid");
+    payload(b"noise panicked at f:\nabc\n", b"abc");
+}
+
+#[test]
+fn panic_substrings_are_literal_and_exclude_the_location() {
+    let message = panic_message(b"panicked at lib.rs:4:1:\nit is\n* here\n").unwrap();
+    assert!(!contains(message, b"lib.rs"));
+    assert!(contains(message, b"is\n*"));
+    assert!(!contains(b"abc", b"a*c"));
+    assert!(contains(b"\x80\0\xff", b"\0\xff"));
+    assert!(contains(b"", b""));
+    assert!(!contains(b"", b"x"));
+}
+
+#[test]
+fn assertion_prefixes() {
+    assert!(assertion(b"assertion failed: x < 10"));
+    assert!(assertion(b"assertion `left == right` failed\n  left: 1\n right: 2"));
+    assert!(assertion(b"assertion `left != right` failed: case 2"));
+    assert!(!assertion(b"earlier assertion failed: x < 10"));
+    assert!(!assertion(b"assertion `left == right` failedness"));
+    assert!(!assertion(b"attempt to divide by zero"));
+    assert!(!assertion(b""));
+}
+
+#[test]
+fn long_common_prefix_and_overlap() {
+    let mut text = vec![b'a'; 65536];
+    let mut part = vec![b'a'; 8192];
+    part.push(b'b');
+    assert!(!contains(&text, &part));
+    text.push(b'b');
+    assert!(contains(&text, &part));
+    assert!(contains(b"abababababacabababababababababac", b"ababababababababac"));
+}
+
+#[test]
+fn module_selection_requires_path_boundaries() {
+    let path = "stack::tests::nested::case";
+    assert!(matches_module(path, "stack"));
+    assert!(matches_module(path, "stack::tests"));
+    assert!(matches_module(path, "stack::tests::nested"));
+    assert!(!matches_module(path, ""));
+    assert!(!matches_module(path, "tests"));
+    assert!(!matches_module(path, "case"));
+    assert!(!matches_module(path, path));
+    assert!(!matches_module(path, "stack::test"));
+    assert!(!matches_module(path, "stack::"));
+}
+
+#[test]
+fn anchored_globs() {
+    let name = "a::b::case";
+    assert!(glob(name, "a::b::case"));
+    assert!(glob(name, "a::*"));
+    assert!(glob(name, "**b*cas?"));
+    assert!(glob(name, "*::?::*a?*"));
+    assert!(glob(name, "*??*??*"));
+    assert!(glob("", ""));
+    assert!(glob("", "**"));
+    assert!(!glob("", "?"));
+    assert!(!glob(name, "case"));
+    assert!(!glob(name, "*CASE"));
+    assert!(!glob(name, "a::b?case"));
+    assert!(!glob(name, "a::*case*case"));
+    assert!(!glob("abc", "ab*bc"));
+    assert!(glob("a.+[b]", "a.+[b]"));
+    assert!(glob("a::猫", "a::???"));
+    assert!(!glob("a::猫", "a::?"));
+}
+
+#[test]
+fn question_marks_cross_word_boundaries() {
+    for width in [63usize, 64, 65, 127, 128, 129] {
+        let pattern = format!("*a{}b*", "?".repeat(width - 2));
+        let text = format!("aa{}b", "c".repeat(width - 2));
+        assert!(glob(&text, &pattern));
+        let miss = format!("aa{}c", "c".repeat(width - 2));
+        assert!(!glob(&miss, &pattern));
+    }
+}
+
+#[test]
+fn fixed_pieces_match_all_literal_byte_pairs_and_only_one_wildcard() {
+    use crate::checks::fixed;
+    for byte in 0..=u8::MAX {
+        for token in 0..=u8::MAX {
+            assert_eq!(fixed(&[byte], &[token]), token == b'?' || token == byte);
+        }
+    }
+    assert!(!fixed(b"", b"?"));
+    assert!(!fixed(b"a", b""));
+    assert!(fixed(b"::x", b"?:?"));
+    assert!(!fixed(b"::x", b"?:?x"));
+}

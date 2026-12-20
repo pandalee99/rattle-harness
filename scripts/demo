@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# In a release, run the paired, already built ledger artifacts without Bazel.
+set -euo pipefail
+dir=$(cd "$(dirname "$0")" && pwd)
+if [[ -f $dir/ledger.test-list ]]; then
+    exec "$dir/../bin/rattle-test" run --suite ledger \
+        "$dir/ledger.test-list" "$dir/ledger-plain" "$dir/ledger-io" --no-state "$@"
+fi
+cd "$dir/.."
+exec ./build/rattle-test run //examples/ledger:ledger_test --no-state "$@"

@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Entry point for source checkouts, installed packages and Bazel."""
+
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+if __name__ == "__main__":
+    if sys.version_info < (3, 9):
+        sys.exit("rattle-test needs Python 3.9+ to read reports or 3.10+ to run tests.")
+    # Resolve the installed symlink even in isolated Python (-I or -P).
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from cli import main
+
+    sys.exit(main())

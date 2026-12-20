@@ -1,0 +1,155 @@
+use super::{Action, Outcome, belongs, decide, exit_code, halt, in_budget, on_exit, on_signal, retry, slots};
+use super::{Termination, Ticket, advance, observe, valid_status};
+
+#[test]
+fn tickets_enforce_route_and_attempt() {
+    let plain = Ticket::Plain(1);
+    let io = Ticket::Io(1);
+    for action in [Action::Accept, Action::Redirect, Action::Repeat, Action::Interrupt] {
+        assert!(advance(Ticket::Closed, 1, false, 1, action).is_none());
+        assert!(advance(plain, 1, true, 1, action).is_none());
+        assert!(advance(io, 1, false, 1, action).is_none());
+        assert!(advance(io, 2, true, 1, action).is_none());
+        assert!(advance(Ticket::Plain(0), 0, false, 1, action).is_none());
+        assert!(advance(plain, 1, false, usize::MAX, action).is_none());
+    }
+    assert!(matches!(advance(plain, 1, false, 1, Action::Redirect), Some(Ticket::Io(1))));
+    assert!(advance(io, 1, true, 1, Action::Redirect).is_none());
+    assert!(matches!(advance(io, 1, true, 1, Action::Repeat), Some(Ticket::Plain(2))));
+    assert!(advance(io, 1, true, 0, Action::Repeat).is_none());
+    assert!(matches!(advance(io, 1, true, 0, Action::Accept), Some(Ticket::Closed)));
+}
+
+#[test]
+fn each_observation_channel_has_its_own_status_range() {
+    for code in 0..=4096u32 {
+        assert_eq!(valid_status(Termination::Exit, code), code <= 255);
+        assert_eq!(valid_status(Termination::Signal, code), code != 0 && code <= 64);
+        assert_eq!(valid_status(Termination::Cancel, code), code != 0 && code <= 64);
+        assert_eq!(valid_status(Termination::Infra, code), code != 0 && code <= 4095);
+        assert_eq!(valid_status(Termination::Timeout, code), code == 0);
+    }
+    assert!(!valid_status(Termination::Exit, u32::MAX));
+}
+
+#[test]
+fn monitor_failures_never_authorize_a_pass() {
+    for kind in [Termination::Timeout, Termination::Cancel, Termination::Infra] {
+        for code in [0, 4, 50, 132] {
+            for expected in [false, true] {
+                let event = observe(kind, code, false, expected, true, true, true, false);
+                let action = decide(event, 2, 1, false);
+                assert!(!matches!(action, Action::Accept | Action::Flaky));
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_success_has_one_status() {
+    assert!(matches!(on_exit(50, false, false), Outcome::Passed));
+    assert!(matches!(on_exit(50, true, true), Outcome::MissingPanic));
+    assert!(matches!(on_exit(51, true, false), Outcome::ReturnError));
+    assert!(matches!(on_exit(0, false, false), Outcome::UnexpectedExit));
+    assert!(matches!(on_exit(132, false, true), Outcome::UnexpectedExit));
+    assert!(matches!(on_exit(124, false, false), Outcome::UnexpectedExit));
+}
+
+#[test]
+fn shard_codes_require_every_partition_to_succeed() {
+    for left in 0..=u8::MAX {
+        for right in 0..=u8::MAX {
+            let code = super::merge_code(left, right);
+            assert_eq!(code == 0, left == 0 && right == 0);
+            assert_eq!(code == 3, left > 1 || right > 1);
+            assert_eq!(code, super::merge_code(right, left));
+        }
+    }
+}
+
+#[test]
+fn dispatches_io_at_most_once() {
+    assert!(matches!(on_exit(52, false, true), Outcome::TryIo));
+    assert!(matches!(on_exit(52, true, true), Outcome::MissingId));
+}
+
+#[test]
+fn panic_needs_evidence() {
+    assert!(matches!(on_signal(4, true, true, true, true, false), Outcome::Passed));
+    assert!(matches!(on_signal(4, true, true, true, false, false), Outcome::WrongMessage));
+    assert!(matches!(on_signal(4, true, true, false, true, false), Outcome::IncompleteMessage));
+    assert!(matches!(on_signal(4, true, false, false, false, false), Outcome::Passed));
+    assert!(matches!(on_signal(4, false, false, true, false, true), Outcome::Assertion));
+    assert!(matches!(on_signal(4, false, false, true, false, false), Outcome::Panic));
+    assert!(matches!(on_signal(5, true, true, true, true, false), Outcome::Trapped));
+    assert!(matches!(on_signal(11, true, false, true, true, false), Outcome::Signaled));
+}
+
+#[test]
+fn partitions_handle_boundaries() {
+    assert!(!belongs(0, 0, 0));
+    assert!(belongs(0, 0, 1));
+    assert!(belongs(u64::MAX, 0, 3));
+    assert!(belongs(257, 1, 4));
+    assert!(!belongs(257, 4, 4));
+}
+
+#[test]
+fn pool_never_overcommits() {
+    assert_eq!(slots(4, 1, 8, false), 3);
+    assert_eq!(slots(4, 1, 1, false), 1);
+    assert_eq!(slots(4, 1, 8, true), 0);
+    assert_eq!(slots(4, 5, 8, false), 0);
+    assert_eq!(slots(usize::MAX, 0, usize::MAX, false), usize::MAX);
+}
+
+#[test]
+fn retry_budget_is_extra_attempts() {
+    assert!(!retry(0, 1, false));
+    assert!(!retry(1, 0, false));
+    assert!(retry(1, 1, false));
+    assert!(!retry(2, 1, false));
+    assert!(!retry(1, 1, true));
+}
+
+#[test]
+fn no_success_outside_the_budget() {
+    assert!(matches!(decide(Outcome::Passed, 0, 2, false), Action::Error));
+    assert!(matches!(decide(Outcome::Passed, 4, 2, false), Action::Error));
+    assert!(in_budget(usize::MAX, usize::MAX));
+    assert!(in_budget(1, 0));
+    assert!(!in_budget(0, usize::MAX));
+}
+
+#[test]
+fn fail_fast_requires_a_terminal_failure() {
+    assert!(!halt(Action::Flaky, true, false));
+    assert!(halt(Action::Flaky, true, true));
+    assert!(!halt(Action::Repeat, true, true));
+    assert!(!halt(Action::Redirect, true, true));
+    assert!(halt(Action::Reject, true, false));
+    assert!(halt(Action::Interrupt, false, false));
+}
+
+#[test]
+fn errors_survive_mixed_results() {
+    assert_eq!(exit_code(true, true, true, true, true, true), 130);
+    assert_eq!(exit_code(false, true, true, true, true, true), 3);
+    assert_eq!(exit_code(false, false, true, true, true, false), 1);
+    assert_eq!(exit_code(false, false, false, true, true, false), 1);
+    assert_eq!(exit_code(false, false, false, true, false, false), 0);
+    assert_eq!(exit_code(false, false, false, false, false, true), 5);
+}
+
+#[test]
+fn failures_cannot_be_retried_into_a_false_pass() {
+    assert!(matches!(decide(Outcome::TimedOut, 1, 1, false), Action::Repeat));
+    assert!(matches!(decide(Outcome::Panic, 2, 1, false), Action::Reject));
+    assert!(matches!(decide(Outcome::Passed, 2, 1, false), Action::Flaky));
+    assert!(matches!(decide(Outcome::Passed, 1, 1, false), Action::Accept));
+    assert!(matches!(decide(Outcome::TryIo, 1, 0, false), Action::Redirect));
+    assert!(matches!(decide(Outcome::IncompleteMessage, 1, 20, false), Action::Error));
+    assert!(matches!(decide(Outcome::MissingId, 1, 20, false), Action::Error));
+    assert!(matches!(decide(Outcome::Infrastructure, 1, 20, false), Action::Error));
+    assert!(matches!(decide(Outcome::Cancelled, 1, 20, false), Action::Interrupt));
+}

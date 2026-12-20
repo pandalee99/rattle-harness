@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# Invoke from a directory containing the release files and SHA-256 sidecars.
+# Authenticate the script and published checksums separately before running.
+set -euo pipefail
+usage() {
+    echo 'Usage: bash check-bundle [smoke|proof|full|upstream] [NEW_DIRECTORY]'
+    echo '       bash check-bundle --list [smoke|proof|full|upstream]'
+    echo '       bash check-bundle --verify-only [smoke|proof|full|upstream]'
+    echo '  --list Print required filenames without running any checks. Default mode is smoke.'
+    echo '  --verify-only Check archive SHA-256 digests with Python 3.9+ without extracting or running them.'
+    echo '                Authenticate the published checksums separately.'
+    echo '  smoke  Install into a fresh prefix and check the packaged demo on two shards.'
+    echo '  proof  Also recheck Gate and Schedule with both packaged AnTT kernels.'
+    echo '  full   Also build from source, test, compare runners and recheck engine proofs.'
+    echo '  upstream  Also check the pinned Rattle project against 388 Bazel tests (large).'
+    echo '  Set RATTLE_BUILD_JOBS to control Bazel build concurrency in full and upstream (default 8).'
+}
+option=
+if [[ ${1:-} == --list || ${1:-} == --verify-only ]]; then
+    option=$1
+    shift
+    if [[ $# -gt 1 ]]; then usage >&2; exit 2; fi
+fi
+mode=${1:-smoke}
+if [[ $mode == --help || $mode == -h ]]; then usage; exit 0; fi
+if [[ $# -gt 2 || ! $mode =~ ^(smoke|proof|full|upstream)$ ]]; then usage >&2; exit 2; fi
+
+pin=3237c1496bb7566637d2bacf51c67d8c984d4e56
+version=0.2.0
+runtime=rattle-test-$version-linux-x86_64
+tools=rattle-proof-tools-${pin:0:8}-linux-x86_64
+upstream=rattle-upstream-${pin:0:8}.bundle
+compiler=rattle-${pin:0:8}-linux-x86_64
+source_archive=rattle-harness-$version-src
+bazel=bazel-9.3.1-linux-x86_64
+cache=rattle-harness-bazel-repos-9.3.1-linux-x86_64
+archives=("$runtime.tar.gz")
+if [[ $mode != smoke ]]; then archives+=("$tools.tar.gz"); fi
+if [[ $mode == full || $mode == upstream ]]; then
+    archives+=("$upstream" "$compiler.tar.gz" "$source_archive.tar.gz" "$bazel.tar.gz" "$cache.tar.gz")
+fi
+inputs=()
+for archive in "${archives[@]}"; do
+    inputs+=("$archive" "$archive.sha256")
+done
+if [[ $option == --list ]]; then
+    printf '%s\n' "${inputs[@]}"
+    exit 0
+fi
+
+jobs=${RATTLE_BUILD_JOBS:-8}
+if [[ -z $option && ( $mode == full || $mode == upstream ) && ! $jobs =~ ^[1-9][0-9]*$ ]]; then
+    echo 'RATTLE_BUILD_JOBS must be a positive integer.' >&2
+    exit 2
+fi
+
+# Report every missing download together, before creating a workspace or
+# running the earlier levels. This inventory check also works off Linux.
+files=$PWD
+missing=()
+for file in "${inputs[@]}"; do
+    if [[ ! -f $files/$file || ! -r $files/$file ]]; then missing+=("$file"); fi
+done
+if ((${#missing[@]})); then
+    printf 'Missing or unreadable files for %s in %s\n' "$mode" "$files" >&2
+    printf '  %s\n' "${missing[@]}" >&2
+    exit 3
+fi
+
+# Use the same exact sidecar and digest checks for a read-only download
+# check and immediately before consuming each archive in a Linux run.
+verify() {
+    python3 -IBS - "$files" "$@" <<'PY'
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 9):
+    sys.exit("Checking archive digests requires Python 3.9+.")
+root = Path(sys.argv[1])
+for name in sys.argv[2:]:
+    suffix = b"  " + name.encode("ascii") + b"\n"
+    try:
+        with (root / (name + ".sha256")).open("rb") as sidecar:
+            entry = sidecar.read(64 + len(suffix) + 1)
+        if entry[64:] != suffix or not re.fullmatch(rb"[0-9a-f]{64}", entry[:64]):
+            print(f"Unexpected checksum entry for {name}", file=sys.stderr)
+            sys.exit(3)
+        digest = hashlib.sha256()
+        with (root / name).open("rb") as archive:
+            while chunk := archive.read(1 << 20):
+                digest.update(chunk)
+    except OSError as error:
+        print(f"Cannot check {name}: {error}", file=sys.stderr)
+        sys.exit(3)
+    if digest.hexdigest().encode("ascii") != entry[:64]:
+        sys.exit(f"{name}: FAILED")
+    print(f"{name}: OK")
+PY
+}
+if [[ $option == --verify-only ]]; then
+    verify "${archives[@]}"
+    echo 'SHA-256 digests match the supplied checksums. No archives extracted or executed.'
+    exit 0
+fi
+
+if [[ $(uname -sm) != 'Linux x86_64' ]]; then
+    echo 'Use x86-64-v3 Linux, glibc 2.34+ and Python 3.10+.' >&2
+    exit 3
+fi
+python3 - "$mode" <<'PY'
+import sys
+minimum = (3, 11) if sys.argv[1] in ("full", "upstream") else (3, 10)
+if sys.version_info < minimum:
+    raise SystemExit("This mode needs Python %d.%d+" % minimum)
+PY
+if [[ $# == 2 ]]; then
+    mkdir -m 700 -- "$2"
+    root=$(realpath -- "$2")
+else
+    root=$(mktemp -d "$PWD/rattle-check.XXXXXXXX")
+fi
+echo "Workspace  $root"
+if [[ ( $mode == full || $mode == upstream ) && $root =~ [[:space:]] ]]; then
+    echo 'Choose a full build directory without whitespace for Bazel.' >&2
+    exit 2
+fi
+
+extract() {
+    verify "$1.tar.gz"
+    tar --no-same-owner -xzf "$files/$1.tar.gz" -C "$2"
+}
+
+unset RT_ENGINE RT_GUARD RT_BAZEL_PROCESSOR RATTLE_SOURCE RATTLE_TEST BAZEL TEST_TMPDIR \
+    TEST_SRCDIR TEST_SHARD_INDEX TEST_TOTAL_SHARDS TEST_SHARD_STATUS_FILE TESTBRIDGE_TEST_ONLY XML_OUTPUT_FILE
+cd "$root"
+mkdir -p reports/smoke
+extract "$runtime" "$root"
+"$runtime/scripts/install" "$root/prefix"
+cli=$root/prefix/bin/rattle-test
+example=$root/$runtime/demo
+suite=(--suite ledger "$example/ledger.test-list" "$example/ledger-plain" "$example/ledger-io")
+"$cli" list "${suite[@]}" --json reports/smoke/plan.json --junit reports/smoke/plan.xml >reports/smoke/plan.txt
+for index in 0 1; do
+    "$cli" run "${suite[@]}" --shard "$index/2" --no-state --seed 735 \
+        --json "reports/smoke/shard-$index.json" --junit "reports/smoke/shard-$index.xml"
+done
+"$cli" merge --plan reports/smoke/plan.json reports/smoke/shard-{0,1}.json \
+    --json reports/smoke/combined.json --junit reports/smoke/combined.xml
+"$example/run" --ignored --json reports/smoke/ignored.json --junit reports/smoke/ignored.xml
+python3 - <<'PY'
+import json
+from xml.etree import ElementTree
+for name, passed, ignored in [("combined", 6, 1), ("ignored", 1, 0)]:
+    path = "reports/smoke/" + name
+    with open(path + ".json", encoding="utf-8") as src:
+        report = json.load(src)
+    cases = ElementTree.parse(path + ".xml").findall(".//testcase")
+    counts = report["summary"]
+    if (report["exit_code"] or counts["passed"] != passed or counts["ignored"] != ignored
+            or len(cases) != passed + ignored or len(cases) != len(report["tests"])):
+        raise SystemExit("Unexpected demo results in " + path)
+PY
+if [[ $mode == smoke ]]; then
+    echo "Demo passed. Prebuilt programs only. Reports in $root/reports"
+    exit 0
+fi
+
+extract "$tools" "$root"
+export ANTT=$root/$tools/bin/antt ANTT_CORE=$root/$tools/bin/antt-core
+mkdir -p reports/proof
+"$cli" verify --antt "$tools/gate" --show Gate.has-proof \
+    --json reports/proof/gate.json --junit reports/proof/gate.xml
+"$cli" verify --antt "$tools/schedule" --expect "$tools/schedule/statements.json" \
+    --json reports/proof/schedule.json --junit reports/proof/schedule.xml
+if [[ $mode == proof ]]; then
+    echo "Demo and independent AnTT checks passed. Reports in $root/reports"
+    exit 0
+fi
+
+verify "$upstream"
+git clone -q -- "$files/$upstream" rattle
+[[ $(git -C rattle rev-parse HEAD) == "$pin" ]]
+git -C rattle fsck --full
+extract "$compiler" "$root/rattle/rattle"
+extract "$source_archive" "$root"
+extract "$bazel" "$root"
+extract "$cache" "$root"
+(cd "$bazel" && sha256sum -c SHA256SUMS)
+cd rattle-harness
+python3 -B scripts/dist_cache.py "$root/$cache" > "$root/reports/inventory.json"
+cmp "$root/reports/inventory.json" "$root/$cache/inventory.json"
+# Use only the project rc files and an isolated Bazel output base.
+mkdir "$root/tools"
+cat > "$root/tools/bazel" <<'END'
+#!/usr/bin/env bash
+set -eu
+base=$(cd "$(dirname "$0")/.." && pwd)
+program=$base/bazel-9.3.1-linux-x86_64/bin/bazel
+# Bazel handles --version only when it precedes all startup arguments.
+if [[ $# == 1 && $1 == --version ]]; then exec "$program" --version; fi
+exec "$program" --nohome_rc --nosystem_rc --output_user_root="$base/output" "$@"
+END
+chmod 755 "$root/tools/bazel"
+export PATH="$root/tools:$PATH"
+if [[ $(bazel --version) != 'bazel 9.3.1' ]]; then
+    echo 'The isolated launcher did not select Bazel 9.3.1.' >&2
+    exit 3
+fi
+trap 'bazel shutdown >/dev/null 2>&1 || true' EXIT
+cat > user.bazelrc <<CONF
+common --repository_cache="$root/$cache"
+common --repo_contents_cache="$root/contents"
+common --repository_disable_download
+common --lockfile_mode=error
+build --disk_cache=
+build --jobs=$jobs
+CONF
+export RATTLE_EVIDENCE=$root/reports/full
+mkdir "$RATTLE_EVIDENCE"
+scripts/test 2>&1 | tee "$root/reports/tests.log"
+cmp build/rattle_core "$root/$runtime/libexec/rattle-test/rattle_core"
+python3 -B scripts/recheck.py --expect verification/engine-statements.json \
+    --log "$root/reports/engine.listing" >"$root/reports/engine.json"
+gzip -n "$root/reports/engine.listing"
+echo "Build, tests and engine checks passed. Reports in $root/reports"
+if [[ $mode == upstream ]]; then
+    # Use the installed release in a second Bazel workspace. Only the raw
+    # repository downloads and extracted dependencies are shared.
+    bazel shutdown
+    cp user.bazelrc "$root/rattle/rattle/user.bazelrc"
+    trap '(cd "$root/rattle/rattle" && bazel shutdown >/dev/null 2>&1) || true' EXIT
+    echo 'Checking the pinned Rattle workspace. Mixed scopes must be refused (exit 6).'
+    python3 -B tests/check_upstream.py --cli "$cli" "$root/reports/upstream" \
+        2>&1 | tee "$root/reports/upstream.log"
+    git -C "$root/rattle" diff --exit-code HEAD --stat
+    echo "Upstream comparison passed. Reports in $root/reports/upstream"
+fi

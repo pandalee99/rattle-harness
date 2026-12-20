@@ -1,0 +1,78 @@
+//! Whole-name globs for compiler-supplied names.
+
+#![dialect(Rust)]
+
+use crate::checks::fixed;
+use crate::messages::find;
+
+/// Match the whole name. '*' spans any bytes, including '::', and '?'
+/// consumes one byte. All other bytes are literal.
+pub fn glob(name: &str, pattern: &str) -> bool {
+    let text = name.as_bytes();
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return fixed(text, pattern.as_bytes());
+    };
+    let (middle, suffix) = rest.rsplit_once('*').unwrap_or(("", rest));
+    if prefix.len() > text.len() || suffix.len() > text.len() - prefix.len() {
+        return false;
+    }
+    let end = text.len() - suffix.len();
+    if !fixed(&text[..prefix.len()], prefix.as_bytes()) || !fixed(&text[end..], suffix.as_bytes()) {
+        return false;
+    }
+
+    // The earliest occurrence of each interior piece leaves the most room
+    // for later pieces. No backtracking across stars is necessary.
+    let mut tail = &text[prefix.len()..end];
+    for part in middle.split('*') {
+        if !part.is_empty() {
+            let Some(skip) = through(tail, part.as_bytes()) else {
+                return false;
+            };
+            tail = &tail[skip..];
+        }
+    }
+    true
+}
+
+/// Return the end of the first occurrence of a nonempty interior piece.
+fn through(text: &[u8], part: &[u8]) -> Option<usize> {
+    if part.len() > text.len() {
+        return None;
+    }
+    if !part.contains(&b'?') {
+        return Some(find(text, part)? + part.len());
+    }
+    if part.iter().all(|&b| b == b'?') {
+        return Some(part.len());
+    }
+
+    // Shift-And handles overlapping matches with question marks. In each
+    // word, bit i says that the prefix through i just matched. Across words
+    // the high bit is shifted into the next word, including for pieces >64B.
+    let words = (part.len() - 1) / 64 + 1;
+    let mut masks = vec![0u64; 257 * words];
+    let mut active = vec![0u64; words];
+    for (i, &b) in part.iter().enumerate() {
+        let row = if b == b'?' { 256 } else { b as usize };
+        masks[row * words + i / 64] |= 1u64 << (i % 64);
+    }
+    let target = 1u64 << ((part.len() - 1) % 64);
+    for (i, &b) in text.iter().enumerate() {
+        let mut carry = 1u64;
+        for j in 0..words {
+            let accepted = masks[b as usize * words + j] | masks[256 * words + j];
+            let old = active[j];
+            active[j] = ((old << 1) | carry) & accepted;
+            carry = old >> 63;
+        }
+        if active[words - 1] & target != 0 {
+            let end = i + 1;
+            if end >= part.len() && fixed(&text[end - part.len()..end], part) {
+                return Some(end);
+            }
+            return None;
+        }
+    }
+    None
+}

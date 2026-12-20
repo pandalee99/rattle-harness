@@ -1,0 +1,34 @@
+load("//bazel:defs.bzl", "rattle_harness_test")
+
+# Each existing rattle_test publishes two programs, including one for tests
+# with IO clauses. Reuse both and the crate's original test-list action.
+_EXISTING = [
+    "checked",
+    "exit_level",
+    "halves",
+    "headers",
+    "members",
+    "stack",
+]
+
+[
+    rattle_harness_test(
+        name = package + "_test",
+        size = "small",
+        crate = "@rattle//tests/runner/" + package,
+        native_test = "@rattle//tests/runner/" + package + ":" + package + "_test",
+    )
+    for package in _EXISTING
+]
+
+# This upstream binary has a #[test] but no dedicated rattle_test.
+rattle_harness_test(
+    name = "beside_main_test",
+    size = "small",
+    crate = "@rattle//tests/runner/beside_main",
+)
+
+test_suite(
+    name = "compatibility",
+    tests = [":beside_main_test"] + [":" + package + "_test" for package in _EXISTING],
+)

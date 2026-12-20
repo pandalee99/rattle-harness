@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Compare the actual release payload with a new build. This intentionally
+# requires the same C toolchain and target as the release for rt-guard.
+set -euo pipefail
+unset CDPATH
+if [[ $# -lt 1 || $# -gt 2 || ! -d $1/libexec/rattle-test ]]; then
+    echo 'Usage: scripts/check-release UNPACKED_RELEASE [OFFLINE_REPOSITORY_CACHE]' >&2
+    exit 2
+fi
+release=$(realpath "$1")
+args=(--jobs="${RATTLE_BUILD_JOBS:-8}" --lockfile_mode=error --symlink_prefix=/)
+if [[ $# == 2 ]]; then
+    if [[ ! -d $2/content_addressable ]]; then
+        echo "Expected a populated Bazel repository cache at $2" >&2
+        exit 2
+    fi
+    args+=("--repository_cache=$(realpath "$2")" --repository_disable_download)
+fi
+cd "$(dirname "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/rattle-release.XXXXXXXX")
+cleanup() {
+    # Bazel leaves some tree artifacts (including contracts.cache) at 0555.
+    # Make only our directories writable. Never follow links to source trees.
+    find "$work" -type d ! -perm -u+w -exec chmod u+w {} +
+    rm -rf "$work"
+}
+trap cleanup EXIT
+# Do not reuse a configured action cache, work tree symlinks or a server.
+# The raw execution log can contain environment data. Print only the audit.
+upstream=$(realpath "${RATTLE_SOURCE:-../rattle}/rattle")
+"${BAZEL:-bazel}" --batch --ignore_all_rc_files --output_user_root="$work/root" build \
+    "${args[@]}" \
+    --repo_contents_cache="$work/contents" --sandbox_default_allow_network=false --incompatible_strict_action_env \
+    --@rules_rust//rust/toolchain/channel=nightly --override_module="rattle=$upstream" \
+    --define=checked=off --run_validations \
+    --output_groups=default,_hidden_top_level_INTERNAL_,rattle_suite \
+    --build_event_json_file="$work/bep" --execution_log_json_file="$work/actions" \
+    //:rattle-test //:rt-guard //engine:rattle_core //catalog:catalog \
+    //policy:policy //examples/ledger:ledger //policy:policy_test //catalog:catalog_test \
+    //engine:rattle_core_test //examples/ledger:ledger_test >&2
+python3 -B scripts/materialize.py ledger "$work/bep" "$work/demo"
+python3 -B scripts/materialize.py tools "$work/bep" "$work/libexec"
+for name in ledger.test-list ledger-plain ledger-io; do
+    cmp "$work/demo/$name" "$release/demo/$name" >&2
+done
+for source in "$work/libexec/"* host/rattle-test host/*.py; do
+    cmp "$source" "$release/libexec/rattle-test/${source##*/}" >&2
+done
+cmp scripts/demo "$release/demo/run" >&2
+cmp scripts/install "$release/scripts/install" >&2
+[[ $(readlink "$release/bin/rattle-test") == ../libexec/rattle-test/rattle-test ]]
+python3 -B tests/check_verdicts.py "$work/actions" "$release"

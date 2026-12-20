@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Local Linux checks for the process supervisor. Requires GCC and libasan.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cc=${GCC:-gcc}
+flags=(-std=c11 -Wall -Wextra -Wpedantic -Werror -g -fno-omit-frame-pointer)
+"$cc" --version | head -1
+"$cc" "${flags[@]}" -O2 -fanalyzer -fsanitize=undefined -fno-sanitize-recover=all \
+    guard/guard.c -o "$scratch/ubsan"
+RT_GUARD="$scratch/ubsan" python3 -B tests/test_guard.py -v
+RT_GUARD="$scratch/ubsan" python3 -B tests/stress_guard.py -v
+"$cc" "${flags[@]}" -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie \
+    guard/guard.c -o "$scratch/asan"
+# Two cases impose a 64–128 MiB address-space cap on the monitor itself.
+# ASan requires a large shadow mapping before main. UBSan runs both above.
+export RT_GUARD="$scratch/asan" ASAN_OPTIONS=detect_leaks=1:abort_on_error=1
+# LeakSanitizer itself opens /proc/<pid>/task at shutdown. In this one
+# case no descriptors are left. Keep address and UB checks enabled.
+ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 python3 -B tests/test_guard.py -v \
+    GuardTests.test_fd_exhaustion_before_start_is_infrastructure
+python3 -B - <<'PY'
+import sys, unittest
+sys.path.insert(0, "tests")
+from test_guard import GuardTests
+names = unittest.defaultTestLoader.getTestCaseNames(GuardTests)
+names.remove("test_fd_exhaustion_before_start_is_infrastructure")  # Run above
+for name in ("test_address_space_and_coredump_caps", "test_output_larger_than_guard_memory_limit"):
+    names.remove(name)
+    print(f"ASan shadow mapping incompatible with monitor cap in {name}. Covered by UBSan.", flush=True)
+suite = unittest.TestSuite(GuardTests(name) for name in names)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+raise SystemExit(0 if result.wasSuccessful() else 1)
+PY

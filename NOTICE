@@ -1,0 +1,15 @@
+Rattle Harness
+An independent project. Not affiliated with or endorsed by Anthropic.
+
+This product includes software developed at Anthropic PBC.
+Rattle — Copyright 2026 Anthropic PBC
+https://github.com/anthropics/rattle
+License: Apache-2.0
+
+The Bazel toolchain configuration adapts Rattle's MODULE.bazel. The
+fixed-width glob proof follows the zipped iterator proof under
+rattle/library/core/tests/sequences/folds. This
+project consumes Rattle's test protocol. Its release executables contain
+portions of the upstream standard library. See the accompanying notices
+and licenses in binary distributions. The Rattle compiler and source
+checkout are separate build dependencies.

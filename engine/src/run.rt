@@ -1,0 +1,256 @@
+//! One slot is reserved from the first plain launch to the final decision.
+//! Attempts and IO redirects are transitions of that slot, never new work.
+use crate::plan::Plan;
+use crate::wire::{self, Event};
+use catalog::Entry;
+use policy::{Action, Outcome, Termination, Ticket};
+
+#[derive(Default)]
+pub struct Counts {
+    passed: usize,
+    flaky: usize,
+    failed: usize,
+    errors: usize,
+    ignored: usize,
+    skipped: usize,
+    cancelled: usize,
+}
+
+impl Counts {
+    pub fn total(&self) -> usize {
+        self.passed + self.flaky + self.failed + self.errors
+            + self.ignored + self.skipped + self.cancelled
+    }
+
+    pub fn skipped(&mut self, ignored: bool) {
+        if ignored {
+            self.ignored += 1;
+        } else {
+            self.skipped += 1;
+        }
+    }
+
+    pub fn record(&mut self, action: Action) -> &'static str {
+        match action {
+            Action::Accept => {
+                self.passed += 1;
+                "passed"
+            }
+            Action::Flaky => {
+                self.flaky += 1;
+                "flaky"
+            }
+            Action::Reject => {
+                self.failed += 1;
+                "failed"
+            }
+            Action::Error => {
+                self.errors += 1;
+                "error"
+            }
+            Action::Interrupt => {
+                self.cancelled += 1;
+                "cancelled"
+            }
+            Action::Redirect => "redirect",
+            Action::Repeat => "retry",
+        }
+    }
+
+    pub fn append(&mut self, other: &Counts) {
+        self.passed += other.passed;
+        self.flaky += other.flaky;
+        self.failed += other.failed;
+        self.errors += other.errors;
+        self.ignored += other.ignored;
+        self.skipped += other.skipped;
+        self.cancelled += other.cancelled;
+    }
+
+    pub fn code(&self, interrupted: bool, strict: bool, empty: bool) -> u8 {
+        policy::exit_code(
+            interrupted, self.errors > 0, self.failed > 0, self.flaky > 0, strict, empty,
+        )
+    }
+
+    pub fn announce(&self, code: u8) {
+        println!(
+            "DONE\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            code, self.passed, self.flaky, self.failed, self.errors,
+            self.ignored, self.skipped, self.cancelled,
+        );
+    }
+}
+
+struct Pool {
+    slots: Vec<Ticket>,
+    queue: Vec<usize>,
+    next: usize,
+    active: usize,
+    stopped: bool,
+    interrupted: bool,
+    counts: Counts,
+}
+
+pub fn classify<'a>(entry: &Entry, event: &'a Event) -> (Outcome, Option<&'a [u8]>) {
+    // Never join the head and tail of a truncated stderr stream for matching.
+    let message = if matches!(event.kind, Termination::Signal) && event.complete && event.code == 4 {
+        catalog::panic_diagnostic(&event.diagnostic)
+    } else {
+        None
+    };
+    let (matched, assertion, location) = match message {
+        Some((text, location)) => (
+            catalog::contains(text, &entry.expected), catalog::assertion(text), location,
+        ),
+        None => (false, false, None),
+    };
+    let outcome = policy::observe(
+        event.kind, event.code, event.io, entry.panics,
+        !entry.expected.is_empty(), event.complete, matched, assertion,
+    );
+    (outcome, location)
+}
+
+fn request(index: usize, ticket: Ticket) {
+    match ticket {
+        Ticket::Plain(n) => println!("RUN\t{}\t{}\tplain", index, n),
+        Ticket::Io(n) => println!("RUN\t{}\t{}\tio", index, n),
+        Ticket::Closed => {}
+    }
+}
+
+fn announce(plan: &Plan) -> Pool {
+    println!("PLAN\t{}\t{}\t{}", plan.discovered, plan.matched, plan.cases.len());
+    let mut queue = Vec::new();
+    let mut slots = Vec::new();
+    let mut counts = Counts::default();
+    for (index, case) in plan.cases.iter().enumerate() {
+        let entry = &case.entry;
+        println!(
+            "CASE\t{}\t{}\t{:016x}\t{}\t{}\t{}\t{}",
+            index, case.suite, entry.id, entry.name, entry.ignored as u8,
+            entry.panics as u8, wire::hex(&entry.expected),
+        );
+        slots.push(Ticket::Closed);
+        if !plan.config.list {
+            if entry.ignored && plan.config.skip_ignored {
+                println!("SKIP\t{}\tignored", index);
+                counts.skipped(true);
+            } else {
+                queue.push(index);
+            }
+        }
+    }
+    Pool {
+        slots,
+        queue,
+        next: 0,
+        active: 0,
+        stopped: false,
+        interrupted: false,
+        counts,
+    }
+}
+
+impl Pool {
+    fn dispatch(&mut self, jobs: usize) {
+        let waiting = self.queue.len() - self.next;
+        let count = policy::slots(jobs, self.active, waiting, self.stopped);
+        for _ in 0..count {
+            let index = self.queue[self.next];
+            self.next += 1;
+            self.slots[index] = Ticket::Plain(1);
+            self.active += 1;
+            request(index, self.slots[index]);
+        }
+    }
+
+    fn interrupt(&mut self) {
+        self.stopped = true;
+        self.interrupted = true;
+    }
+
+    fn record(&mut self, index: usize, action: Action, outcome: Outcome, location: Option<&[u8]>, plan: &Plan) {
+        if policy::halt(action, plan.config.fail_fast, plan.config.fail_flaky) {
+            self.stopped = true;
+        }
+        if matches!(action, Action::Interrupt) {
+            self.interrupt();
+        }
+        let disposition = self.counts.record(action);
+        if let Some(place) = location {
+            if !place.is_empty() && place.len() <= 4096 {
+                println!("OBS\t{}\t{}\t{}\t{}", index, wire::description(outcome), disposition, wire::hex(place));
+                return;
+            }
+        }
+        println!("OBS\t{}\t{}\t{}", index, wire::description(outcome), disposition);
+    }
+
+    fn complete(&mut self, plan: &Plan, event: &Event) -> Result<(), String> {
+        let index = event.index;
+        if index >= self.slots.len() {
+            return Err(String::from("unknown event index"));
+        }
+        let (outcome, location) = if self.interrupted {
+            (Outcome::Cancelled, None)
+        } else {
+            classify(&plan.cases[index].entry, event)
+        };
+        let limit = plan.config.retries;
+        let action = policy::decide(outcome, event.attempt, limit, self.stopped);
+        let Some(next) = policy::advance(self.slots[index], event.attempt, event.io, limit, action) else {
+            return Err(String::from("unexpected, stale or duplicate event"));
+        };
+        self.record(index, action, outcome, location, plan);
+        self.slots[index] = next;
+        if matches!(next, Ticket::Closed) {
+            self.active -= 1;
+        } else {
+            request(index, next);
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, plan: &Plan) -> Result<(), String> {
+        while self.next < self.queue.len() {
+            let index = self.queue[self.next];
+            self.next += 1;
+            if self.interrupted {
+                println!("SKIP\t{}\tcancelled", index);
+                self.counts.cancelled += 1;
+            } else {
+                println!("SKIP\t{}\tfail_fast", index);
+                self.counts.skipped(false);
+            }
+        }
+        let c = &self.counts;
+        if self.active != 0 || (!plan.config.list && c.total() != plan.cases.len()) {
+            return Err(String::from("incomplete accounting at end of run"));
+        }
+        // A nonempty global selection may legitimately leave a shard empty.
+        c.announce(c.code(
+            self.interrupted, plan.config.fail_flaky, plan.matched == 0 && !plan.config.allow_empty,
+        ));
+        Ok(())
+    }
+}
+
+pub fn execute(plan: Plan) -> Result<(), String> {
+    let mut pool = announce(&plan);
+    loop {
+        pool.dispatch(plan.config.jobs);
+        if pool.active == 0 {
+            return pool.finish(&plan);
+        }
+        println!("WAIT");
+        let line = wire::read_line()?;
+        if line == "STOP" {
+            pool.interrupt();
+        } else {
+            let event = wire::event(&line)?;
+            pool.complete(&plan, &event)?;
+        }
+    }
+}

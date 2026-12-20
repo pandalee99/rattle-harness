@@ -1,0 +1,117 @@
+-- The executable cannot inspect the OS. These specifications start at an
+-- observation delivered by the supervisor, with the two channels distinct.
+from RattleGenerated.Prelude use Bool, cond, eqb, false, leb, ltb, true, ℕ, ◌&&◌, ◌+◌, Option, None, Some
+from std.Bool use not
+from Rattle.policy.types use
+    Accept, Action, Assertion, Cancelled, Error, Flaky, IncompleteMessage,
+    Infrastructure, Interrupt, MissingId, MissingPanic, Outcome, Panic, Passed,
+    Redirect, Reject, Repeat, ReturnError, Signaled, TimedOut, Trapped, TryIo,
+    UnexpectedExit, WrongMessage, Termination, Exit, Signal, Timeout, Cancel, Infra,
+    Ticket, Closed, Plain, Io
+pub mod Schedule
+pub from Rattle.policy.specs.Schedule use assigned, capacity, in_budget, more, status
+
+-- Only completed runs are merged. Codes outside {0,1} conservatively
+-- propagate an infrastructure error, including an interrupted input.
+abbrev pub combined : ℕ → ℕ → ℕ
+combined left right =
+    cond (ltb 1 left) 3 (cond (ltb 1 right) 3 (cond (eqb left 1) 1 right))
+
+abbrev pub exited : ℕ → Bool → Bool → Outcome
+exited n io expected =
+    cond (eqb n 50) (cond expected MissingPanic Passed)
+    (cond (eqb n 51) ReturnError
+    (cond (eqb n 52) (cond io MissingId TryIo) UnexpectedExit))
+
+abbrev pub panicked : Bool → Bool → Bool → Bool → Bool → Outcome
+panicked expected constrained complete matched assertion =
+    cond expected
+        (cond constrained
+            (cond complete (cond matched Passed WrongMessage) IncompleteMessage)
+            Passed)
+        (cond assertion Assertion Panic)
+
+abbrev pub signaled : ℕ → Bool → Bool → Bool → Bool → Bool → Outcome
+signaled n expected constrained complete matched assertion =
+    cond (eqb n 4) (panicked expected constrained complete matched assertion)
+    (cond (eqb n 5) Trapped Signaled)
+
+abbrev pub valid_status : Termination → ℕ → Bool
+valid_status kind code =
+    elim kind [
+        Exit ↦ leb code 255
+      | Signal ↦ ltb 0 code && leb code 64
+      | Timeout ↦ eqb code 0
+      | Cancel ↦ ltb 0 code && leb code 64
+      | Infra ↦ ltb 0 code && leb code 4095
+    ]
+
+abbrev pub observed : Termination → ℕ → Bool → Bool → Bool → Bool → Bool → Bool → Outcome
+observed kind code io expected constrained complete matched assertion =
+    elim kind [
+        Exit ↦ exited code io expected
+      | Signal ↦ signaled code expected constrained complete matched assertion
+      | Timeout ↦ TimedOut
+      | Cancel ↦ Cancelled
+      | Infra ↦ Infrastructure
+    ]
+
+abbrev permitted : Outcome → ℕ → ℕ → Bool → Action
+permitted out attempt limit stopped =
+    let failure = cond (more attempt limit stopped) Repeat Reject in
+    elim out [
+        Passed ↦ cond (ltb 1 attempt) Flaky Accept
+      | TryIo ↦ Redirect
+      | Cancelled ↦ Interrupt
+      | MissingId ↦ Error
+      | IncompleteMessage ↦ Error
+      | Infrastructure ↦ Error
+      | Assertion ↦ failure
+      | ReturnError ↦ failure
+      | MissingPanic ↦ failure
+      | WrongMessage ↦ failure
+      | Panic ↦ failure
+      | Trapped ↦ failure
+      | Signaled ↦ failure
+      | UnexpectedExit ↦ failure
+      | TimedOut ↦ failure
+    ]
+
+abbrev pub disposition : Outcome → ℕ → ℕ → Bool → Action
+disposition out attempt limit stopped =
+    cond (in_budget attempt limit) (permitted out attempt limit stopped) Error
+
+abbrev pub halt : Action → Bool → Bool → Bool
+halt action fast strict =
+    elim action [
+        Accept ↦ false
+      | Flaky ↦ fast && strict
+      | Redirect ↦ false
+      | Repeat ↦ false
+      | Reject ↦ fast
+      | Error ↦ fast
+      | Interrupt ↦ true
+    ]
+
+abbrev pub current : Ticket → ℕ → Bool → Bool
+current ticket attempt io =
+    elim ticket [
+        Closed ↦ false
+      | Plain n ↦ not io && eqb n attempt
+      | Io n ↦ io && eqb n attempt
+    ]
+
+-- Advancing is partial on observed events, total as a function to Option.
+abbrev pub advance : Ticket → ℕ → Bool → ℕ → Action → Option Ticket
+advance ticket attempt io limit action =
+    let finish = Some Closed in
+    cond (leb limit 100 && in_budget attempt limit && current ticket attempt io)
+        (elim action [
+            Redirect ↦ cond io None (Some (Io attempt))
+          | Repeat ↦ cond (leb attempt limit) (Some (Plain (attempt + 1))) None
+          | Accept ↦ finish
+          | Flaky ↦ finish
+          | Reject ↦ finish
+          | Error ↦ finish
+          | Interrupt ↦ finish
+        ]) None

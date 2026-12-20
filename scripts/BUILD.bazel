@@ -1,0 +1,3 @@
+# Keep Bazel from parsing the shell script named "build" as BUILD on
+# case-insensitive filesystems when querying //...
+package(default_visibility = ["//visibility:private"])

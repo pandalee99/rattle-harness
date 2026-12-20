@@ -1,0 +1,51 @@
+//! Real compiler-generated test paths. Only the expansion introduces the nested test.
+
+#![dialect(Rust)]
+
+macro_rules! case {
+    () => {
+        #[test]
+        fn inner() {}
+    };
+}
+
+struct Point;
+
+#[cfg(test)]
+impl Point {
+    fn outer() {
+        case!();
+    }
+}
+
+trait Render {
+    fn draw();
+}
+
+#[cfg(test)]
+impl Render for Point {
+    fn draw() {
+        case!();
+    }
+}
+
+#[cfg(test)]
+const _: () = { case!(); };
+
+#[cfg(test)]
+const _: () = { case!(); };
+
+#[cfg(test)]
+fn local() {
+    case!();
+}
+
+type shared = u32;
+
+#[test]
+fn shared() {}
+
+mod r#type {
+    #[test]
+    fn r#match() {}
+}

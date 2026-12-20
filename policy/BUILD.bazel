@@ -1,0 +1,9 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(name = "policy")
+
+rattle_test(
+    name = "policy_test",
+    size = "small",
+    crate = ":policy",
+)

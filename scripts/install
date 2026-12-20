@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Install from a source checkout or the self-contained Linux release."""
+
+import fcntl
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+LINK = "../libexec/rattle-test/rattle-test"
+PROGRAMS = ("rattle-test", "rattle_core", "rt-guard")
+NOTICES = ("LICENSE", "NOTICE", "rattle/LICENSE", "rattle/NOTICE")
+CANCEL = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+MODULES = (
+    "audit.py builds.py cli.py common.py merge.py processes.py reports.py runner.py show.py tools.py".split()
+)
+# Keep the guides' relative links intact, even when installing a source archive
+# without Git. Never bundle local README variants, drafts or experimental sources.
+GUIDES = """
+    LICENSE NOTICE README.md README.zh-CN.md CONTRIBUTING.md MODULE.bazel
+    CHANGELOG.md CODE_OF_CONDUCT.md SECURITY.md
+    docs/assets/mark.svg docs/assets/shards.svg docs/assets/benchmarks.svg
+    docs/i18n/README.de.md docs/i18n/README.es.md docs/i18n/README.fr.md
+    docs/i18n/README.ja.md docs/i18n/README.ko.md docs/i18n/README.pt-BR.md
+    docs/architecture.md docs/architecture.zh-CN.md
+    docs/bazel.md docs/bazel.zh-CN.md docs/bazel-cache.md docs/binary-release.md
+    docs/cli.md docs/cli.zh-CN.md docs/installation.md docs/installation.zh-CN.md
+    docs/offline.md docs/proof-tools.md docs/protocol.md docs/protocol.zh-CN.md
+    docs/platforms.md docs/platforms.zh-CN.md
+    docs/report.schema.json docs/results.md docs/verification.md docs/verification.zh-CN.md
+    guard/README.md guard/guard.c
+    catalog/src/checks.rt catalog/src/lib.rt catalog/src/manifest.rt
+    catalog/src/messages.rt catalog/src/selection.rt catalog/src/tests.rt
+    catalog/specs/Lib.antt catalog/proofs/Lib.antt
+    engine/src/main.rt engine/src/merge.rt engine/src/plan.rt
+    engine/src/run.rt engine/src/tests.rt engine/src/wire.rt
+    policy/src/lib.rt policy/src/tests.rt policy/specs/Lib.antt
+    policy/specs/Schedule.antt policy/proofs/Lib.antt
+    verification/statements.json verification/engine-statements.json tests/test_rth.py
+    bazel/check_rules.py bazel/defs.bzl bazel/downstream.rt
+    examples/ci/test.sh examples/ci/README.md examples/ci/github-actions.yml
+    examples/ledger/src/lib.rt examples/failures/src/lib.rt examples/upstream/BUILD.bazel
+    examples/reports/ledger.json examples/reports/failures.json
+    examples/gate/antt-project.json examples/gate/src/Lib.antt examples/invalid/BUILD.bazel.in
+    examples/invalid/compile/src/lib.rt
+    examples/invalid/io/src/lib.rt examples/invalid/io/proofs/Lib.antt
+    examples/invalid/proof/src/lib.rt examples/invalid/proof/proofs/Lib.antt
+""".split()
+GUIDES.extend("host/" + module for module in MODULES)
+
+
+def copy(source, target, mode):
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"Expected a regular file at {source}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    target.chmod(mode)
+
+
+def probe(tools):
+    # --version alone does not start the native engine. Check an actual
+    # listing and the guard's capture of the staged Python entry point.
+    query = b"RTH1\tlist\t1\t0\t0\t0\tskip\t0\t1\t-\t0\t0\t1\nT\t0\t1 install::probe\nBEGIN\n"
+    expected = (
+        b"PLAN\t1\t1\t1\nCASE\t0\t0\t0000000000000001\tinstall::probe\t0\t0\t\nDONE\t0\t0\t0\t0\t0\t0\t0\t0\n"
+    )
+    if subprocess.check_output([tools / "rattle_core"], input=query, timeout=15) != expected:
+        raise ValueError("The staged Rattle engine did not return a valid RTH1 listing")
+    frame = subprocess.check_output(
+        [tools / "rt-guard", "10000", "100", "0", "256", "--", tools / "rattle-test", "--version"],
+        timeout=15,
+    )
+    header, _, payload = frame.partition(b"\n")
+    n = len(payload)
+    if not re.fullmatch(rb"RHG1 exit 0 \d+ \d+ " + f"{n} 0 {n} 0".encode(), header):
+        raise ValueError("The staged monitor could not capture the launcher version")
+    if not re.fullmatch(rb"rattle-test [0-9]+\.[0-9]+\.[0-9]+\n", payload):
+        raise ValueError("The staged launcher did not report its version")
+    return payload.decode().strip()
+
+
+def prepare(tools, docs):
+    if (REPO / "MODULE.bazel").is_file():
+        upstream = Path(os.environ.get("RATTLE_SOURCE") or REPO.parent / "rattle").resolve()
+        if not all((upstream / name).is_file() for name in NOTICES):
+            raise ValueError(
+                f"Missing upstream notices at {upstream}. Set RATTLE_SOURCE to the outer checkout."
+            )
+        # Use the same checkout for the notices and the actual build.
+        subprocess.run([REPO / "scripts/notices", upstream, docs / "licenses"], check=True)
+        for name in GUIDES:
+            source = REPO / name
+            copy(source, docs / name, source.stat().st_mode & 0o755)
+        env = dict(os.environ, RATTLE_SOURCE=str(upstream))
+        subprocess.run([REPO / "scripts/build"], env=env, check=True)
+        payload = REPO / "build"
+    else:
+        payload = REPO / "libexec/rattle-test"
+        shutil.copytree(REPO / "share/doc/rattle-test", docs, symlinks=True)
+
+    for name in ("LICENSE", "NOTICE", "README.md", *("licenses/" + n for n in NOTICES)):
+        if not (docs / name).is_file():
+            raise ValueError(f"Missing release document {name}")
+    for name in (*PROGRAMS, *MODULES):
+        copy(payload / name, tools / name, 0o755 if name in PROGRAMS else 0o644)
+        if not (tools / name).stat().st_size:
+            raise ValueError(f"Empty release file {name}")
+    return probe(tools)
+
+
+def check_destination(link, tools, docs):
+    owned = link.is_symlink() and os.readlink(link) == LINK
+    if not owned and os.path.lexists(link):
+        raise ValueError(f"Refusing to replace an unrelated program at {link}")
+    for directory, markers in (
+        (tools, ("rattle-test", "cli.py")),
+        (docs, ("README.md", "licenses/rattle/LICENSE")),
+    ):
+        known = owned and all((directory / name).is_file() for name in markers)
+        if directory.is_symlink() or (directory.exists() and not known):
+            raise ValueError(f"Refusing to replace unrelated files at {directory}")
+
+
+def check_tree(live, staged):
+    # Previously installed versions have no ownership manifest. Preserve unknown files.
+    for path in live.rglob("*"):
+        new = staged / path.relative_to(live)
+        known = (path.is_file() and new.is_file()) or (path.is_dir() and new.is_dir())
+        if path.is_symlink() or not known:
+            raise ValueError(f"Refusing to remove an unrelated file at {path}")
+    for path in staged.rglob("*"):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise ValueError(f"Invalid release file at {path}")
+
+
+@contextmanager
+def replace_tree(live, staged):
+    # Both renames stay on the destination filesystem, even with separate mount points.
+    backup = staged.parent / "previous"
+    if live.exists():
+        live.rename(backup)
+    try:
+        staged.rename(live)
+        yield
+    except BaseException:
+        if not staged.exists():
+            live.rename(staged)
+        if backup.exists():
+            backup.rename(live)
+        raise
+
+
+def install(prefix):
+    link = prefix / "bin/rattle-test"
+    tools = prefix / "libexec/rattle-test"
+    docs = prefix / "share/doc/rattle-test"
+    if prefix.is_relative_to(REPO / "share/doc/rattle-test"):
+        raise ValueError("Choose a prefix outside the bundled documentation")
+    prefix.mkdir(parents=True, exist_ok=True)
+    lock = os.open(prefix, os.O_RDONLY | os.O_DIRECTORY)
+    stages = {}
+    committed = False
+    try:
+        # A directory lock releases automatically on exit and leaves no file in the archive.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError(f"Another installation is in progress under {prefix}") from exc
+        parents = (link.parent, tools.parent, docs.parent.parent, docs.parent)
+        for path in parents:
+            if path.is_symlink():
+                raise ValueError(f"Refusing to install through a symlink at {path}")
+        check_destination(link, tools, docs)
+        for path in parents:
+            path.mkdir(exist_ok=True)
+        for path in (tools, docs):
+            stages[path] = Path(tempfile.mkdtemp(dir=path.parent, prefix=".rattle-install-")) / "new"
+        version = prepare(stages[tools], stages[docs])
+        check_destination(link, tools, docs)
+        for path, staged in stages.items():
+            check_tree(path, staged)
+        # Defer ordinary cancellation only across the short commit/rollback window.
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL)
+        try:
+            with replace_tree(docs, stages[docs]), replace_tree(tools, stages[tools]):
+                if os.path.lexists(link):
+                    check_destination(link, tools, docs)
+                else:
+                    link.symlink_to(LINK)
+            committed = True
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    finally:
+        os.close(lock)
+        for staged in stages.values():
+            if not committed and (staged.parent / "previous").exists():
+                print(f"Recover the previous installation from {staged.parent / 'previous'}", file=sys.stderr)
+            else:
+                shutil.rmtree(staged.parent)
+    print(f"{version}\nInstalled {link}")
+
+
+def cancel(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 or (len(sys.argv) == 2 and (not sys.argv[1] or sys.argv[1].startswith("-"))):
+        print("Usage: scripts/install [PREFIX]", file=sys.stderr)
+        sys.exit(2)
+    if sys.version_info < (3, 10):
+        sys.exit("Python 3.10+ required")
+    for sig in CANCEL:
+        signal.signal(sig, cancel)
+    try:
+        install(Path(sys.argv[1] if len(sys.argv) == 2 else Path.home() / ".local").resolve())
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"Install failed: {error}", file=sys.stderr)
+        sys.exit(3)

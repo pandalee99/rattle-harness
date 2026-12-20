@@ -1,0 +1,69 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Adapted from anthropics/rattle, rattle/MODULE.bazel. The Rattle checkout
+# is external here. Retain its pinned Rust toolchain at the module root.
+
+"""Bazel module for the Rattle test harness."""
+
+module(name = "rattle_harness")
+
+bazel_dep(name = "rattle")
+bazel_dep(name = "rules_cc", version = "0.2.18")
+bazel_dep(name = "rules_rust", version = "0.74.0")
+
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
+
+# The compiler that antt's rust-toolchain.toml names.
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    # Bazel may pick gold, which the toolchain warns against.
+    extra_exec_rustc_flags = ["-Clink-arg=-fuse-ld=bfd"],
+    # antt overflows its stack if it isn't optimized, and its cache tells builds apart by their ids.
+    extra_rustc_flags = [
+        "-Copt-level=3",
+        "-Clink-arg=-fuse-ld=bfd",
+        "-Clink-arg=-Wl,--build-id=sha1",
+    ],
+    rustfmt_version = "nightly/2026-08-15",
+    # Darwin tools support configured target inspection. Proof checks still run on Linux.
+    sha256s = {
+        "2026-08-15/cargo-nightly-aarch64-apple-darwin.tar.gz": "4af2f70bf15286e12fa73b0804352afe8fe0ae18b0a0cb1ff29e3b85cee0a386",
+        "2026-08-15/cargo-nightly-aarch64-unknown-linux-gnu.tar.gz": "645290692749fd9b09ea5c6be3075a30cca5bf3d215d5a970b7296437b1fd429",
+        "2026-08-15/cargo-nightly-x86_64-apple-darwin.tar.gz": "9a0a0407c5f57bc4ed65ab576996e035bacb6954a4719e480c7ab63904e88be9",
+        "2026-08-15/cargo-nightly-x86_64-unknown-linux-gnu.tar.gz": "a00f701da31271c4fd1e1f1beb4a5b1fce24d734a7533cefacb347772ccfcf40",
+        "2026-08-15/clippy-nightly-aarch64-apple-darwin.tar.gz": "2275dc1e77968f9d11bc6526dd4838c238c11cfc4bc7a739cd36fab7723f3838",
+        "2026-08-15/clippy-nightly-aarch64-unknown-linux-gnu.tar.gz": "ce51f8595dd5c1d402d186584c2900931103d6e62368f0f8dfa9e2a0df6c815e",
+        "2026-08-15/clippy-nightly-x86_64-apple-darwin.tar.gz": "70f0b4f2226227df9a75e97a1e1401097195fbfc2def1d954ab63397f8e78c2c",
+        "2026-08-15/clippy-nightly-x86_64-unknown-linux-gnu.tar.gz": "6030fa0c01ab0f6eb45d3be500f1568cb7a59e22b4224421200a5768e2a9220d",
+        "2026-08-15/llvm-tools-nightly-aarch64-apple-darwin.tar.gz": "c229505f3c2b8c4fb5dcf5a9f62ccc4ada421b2b4eb839fd85524bb9f886435a",
+        "2026-08-15/llvm-tools-nightly-aarch64-unknown-linux-gnu.tar.gz": "cf71f7b0439fbc0a305107539e219205ab481f1924984f1d2338d79b095dc7e7",
+        "2026-08-15/llvm-tools-nightly-x86_64-apple-darwin.tar.gz": "233c69ccfeac914ce4934b318fae743543e5d75bfe0539ebaf25fb7a428a383d",
+        "2026-08-15/llvm-tools-nightly-x86_64-unknown-linux-gnu.tar.gz": "de1ee71ba3231e13685acab396cc74dfed4b7c56f57fc2181b2b072db8e5b66c",
+        "2026-08-15/rust-std-nightly-aarch64-apple-darwin.tar.gz": "e38c95a97249b2b6f50cc8cfdcc23230fd503e23c6100a2e57fde4b129bff478",
+        "2026-08-15/rust-std-nightly-aarch64-unknown-linux-gnu.tar.gz": "75bb229b7896438603e839d9b186cc341dfb54c4f587ffea94b7d5a63dcdf017",
+        "2026-08-15/rust-std-nightly-x86_64-apple-darwin.tar.gz": "788f8a1a9e4b0d06763f337c6c789f5c25de48b87c1b7ae5c369e44070469a2b",
+        "2026-08-15/rust-std-nightly-x86_64-unknown-linux-gnu.tar.gz": "a35feec0624e680018e80408fd5dede4d434ba871b436cfe7a23dd6c7e36fbd0",
+        "2026-08-15/rustc-nightly-aarch64-apple-darwin.tar.gz": "acec4881f9b5b01b0ec400ccdd93a4c24152ec36be48f87a4ce3914937aa0d0f",
+        "2026-08-15/rustc-nightly-aarch64-unknown-linux-gnu.tar.gz": "f9d1897643a7cf35925aaa13458d0aacf62860f67dadce2d606f2c771ecb5f8f",
+        "2026-08-15/rustc-nightly-x86_64-apple-darwin.tar.gz": "e2e36e9564eb07ed33ae404d2a74dbbd06fc9062f34624220524f0c466d47eff",
+        "2026-08-15/rustc-nightly-x86_64-unknown-linux-gnu.tar.gz": "c55dd47911d44fb0f14f4aafcbfed83489e6bb5ca3849adc9a1a8d6cadb2dca0",
+        "2026-08-15/rustfmt-nightly-aarch64-apple-darwin.tar.gz": "03aa0c27319789b13bb7f6594c91de27ad2b6a7dfbb8e7a2fcd02f285f70f484",
+        "2026-08-15/rustfmt-nightly-aarch64-unknown-linux-gnu.tar.gz": "e46cd8512528e4f30b6488e3f58bf2d77ae171cbcca319e52fe9a13bea09d301",
+        "2026-08-15/rustfmt-nightly-x86_64-apple-darwin.tar.gz": "a38c557e3d592b3b72303e2ee9776707d37ea9fec6bf10a4b2a5a14f47a9048d",
+        "2026-08-15/rustfmt-nightly-x86_64-unknown-linux-gnu.tar.gz": "1a8b006754f0966fe3c7a7173f5a2ba599bf2886f3cf9110a4faf2c74302aa9f",
+    },
+    urls = ["https://static.rust-lang.org/dist/{}.tar.gz"],
+    versions = ["nightly/2026-08-15"],
+)
+use_repo(rust, "rust_toolchains")
+
+# rules_rust reads only the root module's settings, so another root picks the compiler itself.
+register_toolchains(
+    "@rust_toolchains//:all",
+    dev_dependency = True,
+)

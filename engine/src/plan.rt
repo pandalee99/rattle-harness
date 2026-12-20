@@ -1,0 +1,230 @@
+//! Validate the entire catalog before launching even the first test. IDs and
+//! names are both unique within a suite. A rerun requires the same pair.
+use crate::wire;
+use catalog::Entry;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub struct Filters {
+    words: Vec<String>,
+    exact: Vec<String>,
+    patterns: Vec<String>,
+    modules: Vec<String>,
+    kinds: Vec<String>,
+    excluded: Vec<String>,
+    excluded_modules: Vec<String>,
+    bridge: Option<String>,
+}
+
+impl Filters {
+    pub fn add(&mut self, key: &str, value: &str) -> Result<(), String> {
+        if value.is_empty() || value.contains('\t') {
+            return Err(String::from("empty or malformed test filter"));
+        }
+        let text = value.to_string();
+        match key {
+            "filter" => self.words.push(text),
+            "exact" => self.exact.push(text),
+            "glob" => self.patterns.push(text),
+            "module" => self.modules.push(text),
+            "kind" => {
+                if !matches!(value, "ordinary" | "panic" | "ignored") {
+                    return Err(String::from("invalid test kind"));
+                }
+                self.kinds.push(text);
+            }
+            "exclude" => self.excluded.push(text),
+            "exclude-module" => self.excluded_modules.push(text),
+            "bridge" => self.bridge = Some(text),
+            _ => return Err(String::from("unknown selector")),
+        }
+        Ok(())
+    }
+
+    /// Alternatives within a family, intersection between families. Exclusions
+    /// and the surrounding Bazel filter always take precedence.
+    pub fn accepts(&self, entry: &Entry) -> bool {
+        let name = entry.name.as_str();
+        if let Some(bridge) = &self.bridge {
+            if bridge.contains('*') || bridge.contains('?') {
+                if !catalog::glob(name, bridge) {
+                    return false;
+                }
+            } else if !name.contains(bridge.as_str()) {
+                return false;
+            }
+        }
+        if !self.words.is_empty() && !self.words.iter().any(|p| name.contains(p.as_str())) {
+            return false;
+        }
+        if !self.exact.is_empty() && !self.exact.iter().any(|p| p.as_str() == name) {
+            return false;
+        }
+        if !self.patterns.is_empty() && !self.patterns.iter().any(|p| catalog::glob(name, p)) {
+            return false;
+        }
+        if !self.modules.is_empty()
+            && !self.modules.iter().any(|m| catalog::matches_module(name, m))
+        {
+            return false;
+        }
+        let kind = if entry.ignored { "ignored" } else if entry.panics { "panic" } else { "ordinary" };
+        if !self.kinds.is_empty() && !self.kinds.iter().any(|k| k.as_str() == kind) {
+            return false;
+        }
+        !self.excluded.iter().any(|p| name.contains(p.as_str()))
+            && !self.excluded_modules.iter().any(|m| catalog::matches_module(name, m))
+    }
+}
+
+pub struct Config {
+    pub list: bool,
+    pub jobs: usize,
+    pub retries: usize,
+    pub fail_fast: bool,
+    pub fail_flaky: bool,
+    pub skip_ignored: bool,
+    pub only_ignored: bool,
+    pub index: u64,
+    pub count: u64,
+    pub seed: Option<u64>,
+    pub allow_empty: bool,
+    pub rerun: bool,
+    pub suites: usize,
+    pub filters: Filters,
+}
+
+pub struct Test {
+    pub suite: usize,
+    pub entry: Entry,
+}
+
+pub struct Plan {
+    pub config: Config,
+    pub discovered: usize,
+    pub matched: usize,
+    pub cases: Vec<Test>,
+}
+
+struct Catalog {
+    ids: HashSet<(usize, u64)>,
+    names: HashSet<(usize, String)>,
+    wanted: HashMap<(usize, u64), String>,
+    // Grow only on observed records. A malformed suite count must not
+    // reserve arbitrarily many counters before any input has arrived.
+    lines: HashMap<usize, usize>,
+}
+
+impl Catalog {
+    fn remember(&mut self, line: &str, suites: usize) -> Result<(), String> {
+        let Some((index, record)) = line.split_once('\t') else {
+            return Err(String::from("expected suite and rerun identity"));
+        };
+        let suite = wire::number(index)?;
+        let entry = catalog::parse(record)?;
+        if suite >= suites || self.wanted.insert((suite, entry.id), entry.name).is_some() {
+            return Err(String::from("invalid or duplicate rerun identity"));
+        }
+        Ok(())
+    }
+
+    fn register(&mut self, suite: usize, entry: &Entry, rerun: bool) -> Result<bool, String> {
+        if !self.ids.insert((suite, entry.id)) {
+            return Err(format!("duplicate test id {:016x}", entry.id));
+        }
+        if !self.names.insert((suite, entry.name.clone())) {
+            return Err(format!("duplicate test name {}", entry.name));
+        }
+        if !rerun {
+            return Ok(true);
+        }
+        let Some(old) = self.wanted.remove(&(suite, entry.id)) else {
+            return Ok(false);
+        };
+        if old != entry.name {
+            return Err(format!("stale rerun identity for {}", old));
+        }
+        Ok(true)
+    }
+
+    fn add(&mut self, plan: &mut Plan, line: &str) -> Result<(), String> {
+        let Some((index, record)) = line.split_once('\t') else {
+            return Err(String::from("malformed manifest frame"));
+        };
+        let suite = wire::number(index)?;
+        if suite >= plan.config.suites {
+            return Err(String::from("unknown suite in manifest frame"));
+        }
+        let row = match self.lines.get(&suite) {
+            Some(n) => *n + 1,
+            None => 1,
+        };
+        self.lines.insert(suite, row);
+        let entry = catalog::parse(record)
+            .map_err(|e| format!("suite {} line {}: {}", suite + 1, row, e))?;
+        plan.discovered += 1;
+        let config = &plan.config;
+        let wanted = self.register(suite, &entry, config.rerun)
+            .map_err(|e| format!("suite {} line {}: {}", suite + 1, row, e))?;
+        if wanted && (!config.only_ignored || entry.ignored) && config.filters.accepts(&entry) {
+            plan.matched += 1;
+            if policy::belongs(entry.id, config.index, config.count) {
+                plan.cases.push(Test { suite, entry });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A stable permutation of compiler item IDs. The seed affects ordering only.
+/// Mixing is intentional wrapping arithmetic. It is not a source of randomness.
+pub(crate) fn order(id: u64, seed: u64) -> u64 {
+    let mut value = id.wrapping_add(seed);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
+    value ^ (value >> 31)
+}
+
+pub fn collect(config: Config) -> Result<Plan, String> {
+    let mut catalog = Catalog {
+        ids: HashSet::new(),
+        names: HashSet::new(),
+        wanted: HashMap::new(),
+        lines: HashMap::new(),
+    };
+    let mut plan = Plan { config, discovered: 0, matched: 0, cases: Vec::new() };
+    loop {
+        let line = wire::read_line()?;
+        if line == "BEGIN" {
+            break;
+        }
+        if let Some(record) = line.strip_prefix("T\t") {
+            catalog.add(&mut plan, record)?;
+        } else if let Some(rest) = line.strip_prefix("F\t") {
+            if plan.discovered != 0 {
+                return Err(String::from("filter received after the first test"));
+            }
+            let Some((key, value)) = rest.split_once('\t') else {
+                return Err(String::from("invalid selector"));
+            };
+            plan.config.filters.add(key, value)?;
+        } else if let Some(rest) = line.strip_prefix("R\t") {
+            if !plan.config.rerun || plan.discovered != 0 {
+                return Err(String::from("unexpected rerun identity"));
+            }
+            catalog.remember(rest, plan.config.suites)?;
+        } else {
+            return Err(String::from("unrecognized discovery frame"));
+        }
+    }
+    if catalog.lines.len() != plan.config.suites {
+        return Err(String::from("a declared suite has no test records"));
+    }
+    if !catalog.wanted.is_empty() {
+        return Err(format!("{} test(s) from the previous run are missing", catalog.wanted.len()));
+    }
+    if let Some(seed) = plan.config.seed {
+        plan.cases.sort_by_key(|test| order(test.entry.id, seed));
+    }
+    Ok(plan)
+}

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Usage from the project root: scripts/archive NAME DIRECTORY FILE...
+set -euo pipefail
+export LC_ALL=C
+name=$1
+folder=$2
+shift 2
+mkdir -p dist
+temporary=$(mktemp dist/.archive.XXXXXXXX)
+trap 'rm -f "$temporary"' EXIT
+tar -C "$folder" --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" --owner=0 --group=0 --numeric-owner \
+    --format=gnu --mode='u+rwX,go+rX,go-w' -cf - -- "$@" | gzip -n -9 >"$temporary"
+chmod 644 "$temporary"
+mv -f "$temporary" "dist/$name.tar.gz"
+(cd dist && sha256sum "$name.tar.gz" | tee "$name.tar.gz.sha256")

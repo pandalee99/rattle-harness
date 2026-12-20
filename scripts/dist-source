@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Export the same revision for the source package and its standalone checker.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+if [[ $# != 0 ]]; then
+    echo 'Usage: scripts/dist-source' >&2
+    exit 2
+fi
+if ! prefix=$(git rev-parse --show-prefix 2>/dev/null) || [[ -n $prefix ]]; then
+    echo 'Run scripts/dist-source in a Git checkout of Rattle Harness.' >&2
+    exit 3
+fi
+revision=$(git rev-parse --verify HEAD)
+if ! git diff --quiet "$revision" --; then
+    echo 'Commit or set aside tracked changes before exporting the source.' >&2
+    exit 3
+fi
+version=$(PYTHONPATH=host python3 -B -c 'from common import VERSION; print(VERSION)')
+name=rattle-harness-$version-src.tar.gz
+mkdir -p dist
+work=$(mktemp -d dist/.source.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+git -c tar.umask=0022 archive --format=tar --prefix=rattle-harness/ "$revision" | gzip -n -9 > "$work/$name"
+git show "$revision:scripts/check-bundle" > "$work/check-bundle"
+grep -Fxq "version=$version" "$work/check-bundle" || {
+    echo 'Bundle checker and CLI versions differ.' >&2
+    exit 3
+}
+(cd "$work" && sha256sum "$name" > "$name.sha256")
+chmod 644 "$work/$name" "$work/$name.sha256"
+chmod 755 "$work/check-bundle"
+mv -f "$work/$name" "$work/$name.sha256" "$work/check-bundle" dist/
+echo "Commit $revision"
+cat "dist/$name.sha256"

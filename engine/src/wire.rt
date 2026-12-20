@@ -1,0 +1,137 @@
+//! The line protocol is deliberately directional. One input event releases
+//! a bounded batch of dispatches, terminated by WAIT or DONE.
+use crate::plan::{Config, Filters};
+use policy::{Outcome, Termination};
+
+pub fn read_line() -> Result<String, String> {
+    let mut line = String::new();
+    let n = std::io::stdin().read_line(&mut line)
+        .map_err(|_| String::from("cannot read the control channel"))?;
+    if n == 0 || !line.ends_with('\n') {
+        return Err(String::from("control channel ended before the run was complete"));
+    }
+    line.pop();
+    Ok(line)
+}
+
+pub fn number(text: &str) -> Result<usize, String> {
+    if text.starts_with('+') {
+        return Err(String::from("control numbers must be unsigned decimal digits"));
+    }
+    text.parse::<usize>().map_err(|_| String::from("invalid number in control frame"))
+}
+
+pub fn flag(text: &str) -> Result<bool, String> {
+    match text {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(String::from("invalid boolean in control frame")),
+    }
+}
+
+pub fn config(line: &str) -> Result<Config, String> {
+    let fields: Vec<&str> = line.split('\t').collect();
+    if fields.len() != 13 || fields[0] != "RTH1" || !matches!(fields[1], "list" | "run") {
+        return Err(String::from("expected RTH1 configuration"));
+    }
+    let jobs = number(fields[2])?;
+    let retries = number(fields[3])?;
+    let mode = fields[6];
+    let index = number(fields[7])? as u64;
+    let count = number(fields[8])? as u64;
+    if jobs == 0 || jobs > 256 || retries > 100 || index >= count
+        || !matches!(mode, "skip" | "include" | "only")
+    {
+        return Err(String::from("configuration outside the supported range"));
+    }
+    let seed = if fields[9] == "-" { None } else { Some(number(fields[9])? as u64) };
+    let rerun = flag(fields[11])?;
+    Ok(Config {
+        list: fields[1] == "list",
+        jobs,
+        retries,
+        fail_fast: flag(fields[4])?,
+        fail_flaky: flag(fields[5])?,
+        skip_ignored: mode == "skip" && !rerun,
+        only_ignored: mode == "only",
+        index,
+        count,
+        seed,
+        allow_empty: flag(fields[10])?,
+        rerun,
+        suites: number(fields[12])?,
+        filters: Filters::default(),
+    })
+}
+
+pub struct Event {
+    pub index: usize,
+    pub attempt: usize,
+    pub io: bool,
+    pub kind: Termination,
+    pub code: u32,
+    pub complete: bool,
+    pub diagnostic: Vec<u8>,
+}
+
+pub fn event(line: &str) -> Result<Event, String> {
+    let fields: Vec<&str> = line.split('\t').collect();
+    if fields.len() != 8 || fields[0] != "E" || !matches!(fields[3], "plain" | "io") {
+        return Err(String::from("expected an execution event"));
+    }
+    let raw = number(fields[5])?;
+    if raw > 4095 {
+        return Err(String::from("invalid process status"));
+    }
+    let code = raw as u32;
+    let kind = match fields[4] {
+        "exit" => Termination::Exit,
+        "signal" => Termination::Signal,
+        "cancel" => Termination::Cancel,
+        "timeout" => Termination::Timeout,
+        "infra" => Termination::Infra,
+        _ => return Err(String::from("unknown observation or inconsistent status")),
+    };
+    if !policy::valid_status(kind, code) {
+        return Err(String::from("unknown observation or inconsistent status"));
+    }
+    Ok(Event {
+        index: number(fields[1])?,
+        attempt: number(fields[2])?,
+        io: fields[3] == "io",
+        kind,
+        code,
+        complete: flag(fields[6])?,
+        diagnostic: catalog::decode_hex(fields[7])?,
+    })
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    let digits = b"0123456789abcdef";
+    for &byte in bytes {
+        out.push(digits[(byte >> 4) as usize] as char);
+        out.push(digits[(byte & 15) as usize] as char);
+    }
+    out
+}
+
+pub fn description(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Passed => "passed",
+        Outcome::TryIo => "dispatch_io",
+        Outcome::ReturnError => "return_error",
+        Outcome::MissingPanic => "missing_panic",
+        Outcome::WrongMessage => "wrong_message",
+        Outcome::IncompleteMessage => "incomplete_message",
+        Outcome::Assertion => "assertion",
+        Outcome::Panic => "panic",
+        Outcome::Trapped => "trap",
+        Outcome::Signaled => "signal",
+        Outcome::UnexpectedExit => "unexpected_exit",
+        Outcome::MissingId => "unknown_id",
+        Outcome::TimedOut => "timeout",
+        Outcome::Cancelled => "cancelled",
+        Outcome::Infrastructure => "infrastructure",
+    }
+}

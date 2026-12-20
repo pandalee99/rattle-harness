@@ -1,0 +1,134 @@
+//! Parse one record written by rattle/compiler/cli/rattle/src/testing.rt.
+
+#![dialect(Rust)]
+
+use crate::hex_pair;
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub id: u64,
+    pub name: String,
+    pub ignored: bool,
+    pub panics: bool,
+    pub expected: Vec<u8>,
+}
+
+fn identifier(word: &str) -> bool {
+    if word.is_empty() || word == "_" || word.as_bytes()[0].is_ascii_digit() {
+        return false;
+    }
+    word.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
+}
+
+fn item(word: &str) -> bool {
+    identifier(word.strip_prefix("r#").unwrap_or(word))
+}
+
+// Compiler-generated owners can surround macro-expanded tests in test-only
+// blocks. Match the resolver's spelling, including repeated unnamed items.
+// Only intermediate components may have these forms.
+fn owner(word: &str) -> bool {
+    if item(word) || matches!(word, "unnamed-constant" | "unnamed-definition") {
+        return true;
+    }
+    if let Some(header) = word.strip_prefix("impl-") {
+        // resolve/src/collect/impl_name.rt joins nonempty ASCII words.
+        // An underscore may continue a word, but cannot begin one.
+        return header.split('-').all(|part| {
+            !part.is_empty() && part.as_bytes()[0].is_ascii_alphanumeric()
+                && part.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        });
+    }
+    let Some((kind, number)) = word.rsplit_once('-') else {
+        return false;
+    };
+    (matches!(kind, "item" | "block")
+        || (matches!(kind, "unnamed-constant" | "unnamed-definition") && number != "1"))
+        && !number.is_empty()
+        && !number.starts_with('0')
+        && number.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn test_path(name: &str) -> bool {
+    let Some((krate, rest)) = name.split_once("::") else {
+        return false;
+    };
+    if !identifier(krate) {
+        return false;
+    }
+    let mut parts = rest.split("::");
+    let Some(mut last) = parts.next() else {
+        return false;
+    };
+    for next in parts {
+        if !owner(last) {
+            return false;
+        }
+        last = next;
+    }
+    item(last)
+}
+
+/// Decode an even number of ASCII hex digits, with no signs or separators.
+pub fn decode_hex(text: &str) -> Result<Vec<u8>, String> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return Err(String::from("hex input needs two digits per byte"));
+    }
+    let mut decoded = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let Some(value) = hex_pair(pair[0], pair[1]) else {
+            return Err(String::from("invalid hex digit"));
+        };
+        decoded.push(value);
+    }
+    Ok(decoded)
+}
+
+/// The compiler emits 16 lowercase hex digits. Accept shorter spellings as
+/// protocol::requested does, while rejecting signs, prefixes and extra fields.
+pub fn parse(line: &str) -> Result<Entry, String> {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+        return Err(String::from("control byte or embedded newline in test record"));
+    }
+    let mut fields = line.split_ascii_whitespace();
+    let Some(raw) = fields.next() else {
+        return Err(String::from("empty test record"));
+    };
+    if raw.len() > 16 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(String::from("test ID must contain 1 to 16 hex digits"));
+    }
+    let Ok(id) = u64::from_str_radix(raw, 16) else {
+        return Err(String::from("test ID does not fit in 64 bits"));
+    };
+    let Some(name) = fields.next() else {
+        return Err(String::from("missing crate-qualified test name"));
+    };
+    if !test_path(name) {
+        return Err(String::from("invalid test path, expected crate::module::test or crate::test"));
+    }
+    let mut entry = Entry {
+        id,
+        name: String::from(name),
+        ignored: false,
+        panics: false,
+        expected: Vec::new(),
+    };
+    match fields.next() {
+        None => {}
+        Some("ignored") => entry.ignored = true,
+        Some("panics") => {
+            entry.panics = true;
+            if let Some(text) = fields.next() {
+                entry.expected = decode_hex(text)?;
+            }
+        }
+        Some(_) => return Err(String::from("unknown test condition, expected ignored or panics")),
+    }
+    if fields.next().is_some() {
+        return Err(String::from("unexpected field after test condition"));
+    }
+    Ok(entry)
+}

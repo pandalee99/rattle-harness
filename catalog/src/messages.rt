@@ -1,0 +1,131 @@
+//! Byte-oriented matching. A panic payload may contain NULs, line breaks,
+//! non-UTF-8 bytes and strings that resemble the harness's own diagnostics.
+
+#![dialect(Rust)]
+
+use crate::checks::{header, matches_at};
+
+/// Match bazel/run_tests.sh's has_message. Prefer the last line-initial
+/// marker. When output ran into the panic without a newline, accept the
+/// first embedded marker instead. Scan each line at most twice.
+pub fn panic_diagnostic(errors: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    let data = if errors.ends_with(b"\n") {
+        &errors[..errors.len() - 1]
+    } else {
+        errors
+    };
+    let mut begin = 0;
+    let mut chosen = None;
+    while begin < data.len() {
+        let mut end = begin;
+        while end < data.len() && data[end] != b'\n' {
+            end += 1;
+        }
+        let terminated = end < data.len();
+        if let Some(width) = header(&data[begin..end], terminated) {
+            chosen = Some((begin, begin + width));
+        } else if chosen.is_none() {
+            let mut offset = begin + 1;
+            while offset < end {
+                if data[offset] == b'p' {
+                    if let Some(width) = header(&data[offset..end], terminated) {
+                        chosen = Some((offset, offset + width));
+                        break;
+                    }
+                }
+                offset += 1;
+            }
+        }
+        if !terminated {
+            break;
+        }
+        begin = end + 1;
+    }
+    let (prefix, start) = chosen?;
+    let marker = &data[prefix..start];
+    let location = if marker.starts_with(b"panicked at ") {
+        // Only a complete "LOCATION:\n" header reaches this branch.
+        Some(&marker[b"panicked at ".len()..marker.len() - 2])
+    } else {
+        None
+    };
+    Some((&data[start..], location))
+}
+
+pub fn panic_message(errors: &[u8]) -> Option<&[u8]> {
+    let (message, _) = panic_diagnostic(errors)?;
+    Some(message)
+}
+
+/// The default std macros have these prefixes. Confined assertions and
+/// assert!(condition, custom_text) carry no distinct assertion marker.
+pub fn assertion(message: &[u8]) -> bool {
+    message.starts_with(b"assertion failed: ")
+        || comparison(message, b"assertion `left == right` failed")
+        || comparison(message, b"assertion `left != right` failed")
+}
+
+fn comparison(message: &[u8], prefix: &[u8]) -> bool {
+    if !message.starts_with(prefix) {
+        return false;
+    }
+    let rest = &message[prefix.len()..];
+    rest.is_empty() || rest.starts_with(b"\n") || rest.starts_with(b": ")
+}
+
+/// A literal byte search with linear worst-case time, even for a very long
+/// common prefix. Short messages need no table allocation.
+pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    find(haystack, needle).is_some()
+}
+
+pub(crate) fn find(text: &[u8], pattern: &[u8]) -> Option<usize> {
+    // A bad proposal can cause a missed match, but cannot establish one.
+    let offset = locate(text, pattern)?;
+    if matches_at(text, pattern, offset) { Some(offset) } else { None }
+}
+
+fn locate(text: &[u8], pattern: &[u8]) -> Option<usize> {
+    if pattern.is_empty() {
+        return Some(0);
+    }
+    if pattern.len() > text.len() {
+        return None;
+    }
+    if pattern.len() <= 16 {
+        for i in 0..=text.len() - pattern.len() {
+            if text[i] == pattern[0] && text[i..].starts_with(pattern) {
+                return Some(i);
+            }
+        }
+        return None;
+    }
+
+    // KMP failure links. A mismatch only discards a known prefix, so no
+    // input byte forces a rescan of the stderr stream.
+    let mut links = Vec::with_capacity(pattern.len());
+    links.push(0usize);
+    let mut matched = 0;
+    for &byte in &pattern[1..] {
+        matched = advance(pattern, &links, matched, byte);
+        links.push(matched);
+    }
+    matched = 0;
+    for (i, &byte) in text.iter().enumerate() {
+        matched = advance(pattern, &links, matched, byte);
+        if matched == pattern.len() {
+            return Some(i + 1 - matched);
+        }
+    }
+    None
+}
+
+fn advance(pattern: &[u8], links: &[usize], mut matched: usize, byte: u8) -> usize {
+    while matched > 0 && pattern[matched] != byte {
+        matched = links[matched - 1];
+    }
+    if pattern[matched] == byte {
+        matched += 1;
+    }
+    matched
+}

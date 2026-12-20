@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Provision the pinned upstream only. Never change the version of an existing checkout.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+source_dir=${RATTLE_SOURCE:-"$repo/../rattle"}
+pin=3237c1496bb7566637d2bacf51c67d8c984d4e56
+if [[ $(uname -sm) != "Linux x86_64" ]]; then
+    echo 'Rattle requires x86-64 Linux with x86-64-v3 instructions.' >&2
+    exit 3
+fi
+if [[ ! -e $source_dir ]]; then
+    git clone --no-checkout https://github.com/anthropics/rattle.git "$source_dir"
+    git -C "$source_dir" checkout --detach "$pin"
+fi
+source_dir=$(realpath "$source_dir")
+if [[ ! -d $source_dir/antt || ! -f $source_dir/rattle/bootstrap.sh ]] ||
+    [[ $(git -C "$source_dir" rev-parse HEAD) != "$pin" ]]; then
+    echo "Expected an upstream checkout at $pin in $source_dir" >&2
+    exit 3
+fi
+if [[ -x $source_dir/rattle/build/rattle ]]; then
+    echo "Using the existing compiler at $source_dir/rattle/build/rattle"
+else
+    (
+        cd "$source_dir/antt"
+        rustup toolchain install nightly-2026-08-15 --profile minimal --target x86_64-unknown-linux-musl
+        rustup target add x86_64-unknown-linux-musl
+    )
+    (cd "$source_dir/rattle" && ./bootstrap.sh)
+fi
+if [[ $source_dir != "$(realpath -m "$repo/../rattle")" ]]; then
+    printf 'For subsequent Bazel commands, add this line to user.bazelrc\ncommon --override_module=rattle="%s/rattle"\n' "$source_dir"
+fi

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Build with the upstream verdict and validation groups enabled. The installed
+# programs come from the configured outputs of this invocation.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bazel=${BAZEL:-bazel}
+python3 -c 'import sys; sys.exit("Python 3.10+ required" if sys.version_info < (3, 10) else 0)'
+if [[ $(uname -sm) != "Linux x86_64" ]]; then
+    echo 'Rattle requires x86-64 Linux with x86-64-v3 instructions.' >&2
+    exit 3
+fi
+options=(--define=checked=off --run_validations --output_groups=default,_hidden_top_level_INTERNAL_)
+if [[ -n ${RATTLE_SOURCE:-} ]]; then
+    options+=("--override_module=rattle=$(realpath "$RATTLE_SOURCE/rattle")")
+fi
+events=$(mktemp)
+trap 'rm -f "$events"' EXIT
+"$bazel" build "${options[@]}" --build --nobuild_tests_only --remote_download_outputs=all --build_event_json_file="$events" \
+    //:rattle-test //engine:rattle_core //:rt-guard
+python3 -B scripts/materialize.py tools "$events" build
+install -m 755 host/rattle-test build/rattle-test
+install -m 644 host/{audit,builds,cli,common,merge,processes,reports,runner,show,tools}.py build/
+build/rattle-test --version
+printf 'Ready in %s/build/\n' "$PWD"

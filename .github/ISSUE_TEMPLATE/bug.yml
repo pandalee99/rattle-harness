@@ -1,0 +1,29 @@
+name: Bug report
+description: Something failed, hung or produced an unexpected result.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a possible security issue, follow SECURITY.md before sharing details.
+        Remove credentials, private source and sensitive paths from logs.
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest example
+      description: Include the exact command and any test, rule or filter needed to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      description: Include the exit code and a short diagnostic if available.
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Environment
+      description: List the Harness version, OS, CPU architecture and Python version. Include the Rattle revision and Bazel version for native runs.
+    validations:
+      required: true

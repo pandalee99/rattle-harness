@@ -1,0 +1,72 @@
+//! Checks at the boundary between compiler names and captured bytes.
+//! The byte lists in the contracts spell the protocol's ASCII delimiters.
+
+ghost { from Rattle.core.specs.Sequences.Search use starts_with, ends_with };
+
+#[total]
+fn aligned(text: &[u8], part: &[u8]) -> bool
+    ensures { result ≡ specs.compatible text.now part.now }
+{
+    text.iter().zip(part).all(|(t, p)| *p == b'?' || *t == *p)
+}
+
+/// Whole match of a piece that contains no '*'. A '?' matches one byte.
+#[total]
+pub fn fixed(text: &[u8], part: &[u8]) -> bool
+    ensures { result ≡ (eqb (length text.now) (length part.now) && specs.compatible text.now part.now) }
+{
+    text.len() == part.len() && aligned(text, part)
+}
+
+/// A module path includes the crate and has a nonempty child after '::'.
+#[total]
+pub fn matches_module(name: &str, module: &str) -> bool
+    ensures prefix { result ≡ true → starts_with eqb name.now module.now ≡ true }
+    ensures proper { result ≡ true → length module.now + 2 < length name.now }
+    ensures {
+        result ≡ (ltb 0 (length module.now) &&
+            ltb (length module.now + 2) (length name.now) &&
+            starts_with eqb name.now module.now &&
+            starts_with eqb (drop (length module.now) name.now) [ 58, 58 ])
+    }
+{
+    let bytes = name.as_bytes();
+    let len = module.len();
+    if len == 0 || len >= bytes.len() || bytes.len() - len <= 2 {
+        return false;
+    }
+    bytes.starts_with(module.as_bytes()) && bytes.split_at(len).1.starts_with(b"::")
+}
+
+/// Check a proposed witness even if the fast search supplied an invalid offset.
+#[total]
+pub fn matches_at(bytes: &[u8], needle: &[u8], offset: usize) -> bool
+    ensures bound { result ≡ true → offset + length needle.now ≤ length bytes.now }
+    ensures {
+        result ≡ (leb offset (length bytes.now) &&
+            starts_with eqb (drop offset bytes.now) needle.now)
+    }
+{
+    offset <= bytes.len() && bytes.split_at(offset).1.starts_with(needle)
+}
+
+/// The panic protocol has two headers. A location needs a final colon and LF.
+#[total]
+pub fn header(line: &[u8], terminated: bool) -> Option<usize>
+    ensures bound { (n : ℕ) → result ≡ Some n → 0 < n × n ≤ length line.now + 1 }
+    ensures {
+        let plain = starts_with eqb line.now [ 112, 97, 110, 105, 99, 107, 101, 100, 58, 32 ] in
+        let located = starts_with eqb line.now [ 112, 97, 110, 105, 99, 107, 101, 100, 32, 97, 116, 32 ] in
+        result ≡ cond plain (Some 10)
+            (cond (terminated && located && ends_with eqb line.now [ 58 ])
+                (Some (length line.now + 1)) None)
+    }
+{
+    if line.starts_with(b"panicked: ") {
+        return Some(b"panicked: ".len());
+    }
+    if terminated && line.starts_with(b"panicked at ") && line.ends_with(b":") {
+        return Some(line.len() + 1);
+    }
+    None
+}

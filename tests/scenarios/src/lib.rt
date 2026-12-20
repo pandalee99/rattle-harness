@@ -1,0 +1,41 @@
+//! Process protocol boundaries that the compiler's own test programs can hit.
+
+#![dialect(Rust)]
+
+#[test]
+fn exits_early() {
+    std::process::exit(0);
+}
+
+#[test]
+fn exits_like_timeout() {
+    std::process::exit(124);
+}
+
+#[test]
+#[should_panic]
+fn exits_like_panic() {
+    std::process::exit(132);
+}
+
+#[test]
+fn intermittent() {
+    let attempt = std::env::var("RT_TEST_ATTEMPT").unwrap();
+    eprintln!("intermittent attempt {}", attempt);
+    assert!(attempt != "1");
+}
+
+#[test]
+fn has_runfiles() {
+    let path = std::env::var("RATTLE_DATA").unwrap();
+    let data = std::fs::read_to_string(path.as_str()).unwrap();
+    assert_eq!(data.trim(), "settled");
+}
+
+#[test]
+fn has_identity() {
+    let id = std::env::var("RT_TEST_ID").unwrap();
+    assert_eq!(id.len(), 16);
+    assert_eq!(std::env::var("RT_TEST_NAME").unwrap(), "scenarios::has_identity");
+    println!("seed={}", std::env::var("RT_TEST_SEED").unwrap());
+}

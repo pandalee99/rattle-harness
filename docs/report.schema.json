@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Rattle Harness run report, version 1",
+  "type": "object",
+  "required": ["schema_version", "tool_version", "command", "exit_code", "duration_ms", "settings", "build", "suites", "warnings", "problem", "summary", "tests"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "tool_version": {"type": "string"},
+    "command": {"enum": ["run", "targets", "list", "rerun", "verify", "merge"]},
+    "exit_code": {"enum": [0, 1, 2, 3, 4, 5, 6, 129, 130, 143]},
+    "duration_ms": {"type": "number", "minimum": 0},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "settings": {
+      "type": "object",
+      "required": ["shard_index", "shard_count", "selectors", "fail_flaky", "build_timeout_ms"],
+      "properties": {
+        "shard_index": {"$ref": "#/$defs/count"},
+        "shard_count": {"type": "integer", "minimum": 1},
+        "selectors": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string"}}},
+        "jobs": {"type": "integer", "minimum": 1, "maximum": 256},
+        "retries": {"type": "integer", "minimum": 0, "maximum": 100},
+        "seed": {"type": ["integer", "null"], "minimum": 0, "maximum": 18446744073709551615},
+        "fail_fast": {"type": "boolean"},
+        "fail_flaky": {"type": "boolean"},
+        "allow_empty": {"type": "boolean"},
+        "include_ignored": {"type": "boolean"},
+        "ignored": {"type": "boolean"},
+        "memory_mib": {"$ref": "#/$defs/count"},
+        "output_limit": {"type": "integer", "minimum": 1, "maximum": 16777216},
+        "timeout_ms": {"type": ["integer", "null"], "minimum": 1},
+        "grace_ms": {"$ref": "#/$defs/count"},
+        "build_timeout_ms": {"type": "integer", "minimum": 1}
+      }
+    },
+    "build": {
+      "type": ["object", "null"],
+      "required": ["status", "targets", "duration_ms"],
+      "properties": {
+        "status": {"enum": ["built", "failed", "empty", "inspected"]},
+        "targets": {"type": "array", "items": {"type": "string"}},
+        "inspections": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["label", "status"],
+            "properties": {
+              "label": {"type": "string", "minLength": 1},
+              "status": {"enum": ["eligible", "blocked"]},
+              "dependency": {"type": "string"},
+              "reason": {"type": "string", "minLength": 1}
+            },
+            "if": {"properties": {"status": {"const": "blocked"}}},
+            "then": {"required": ["reason", "dependency"]}
+          }
+        },
+        "configuration_ids": {
+          "type": "object",
+          "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+        },
+        "antt_libraries": {"type": "array", "items": {"type": "string"}},
+        "theorem_targets": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"type": "string"}
+        },
+        "theorem_checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["target", "crate", "deferred", "artifact", "bytes", "sha256"],
+            "properties": {
+              "target": {"type": "string", "minLength": 1},
+              "crate": {"type": "string", "minLength": 1},
+              "deferred": {"type": "boolean"},
+              "artifact": {"type": "string", "pattern": "\\.(typing|theorem)$"},
+              "bytes": {"type": "integer", "minimum": 1},
+              "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+            }
+          }
+        },
+        "duration_ms": {"type": "number", "minimum": 0},
+        "failed_actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type", "target", "exit_code"],
+            "properties": {
+              "target": {"type": "string"},
+              "type": {"type": "string"},
+              "exit_code": {"type": ["integer", "null"]}
+            }
+          }
+        }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "required": ["status", "project", "native_extensions", "requested"],
+      "properties": {
+        "status": {"enum": ["checked", "failed"]},
+        "project": {"type": "string"},
+        "library": {"type": "string"},
+        "native_extensions": {"type": "array", "items": {"enum": ["nat", "char", "string", "list"]}},
+        "requested": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "declarations": {"type": "integer", "minimum": 1},
+        "modules": {"type": "integer", "minimum": 1},
+        "kernel_build": {"type": "string", "minLength": 1},
+        "native_answers": {"$ref": "#/$defs/count"},
+        "native_items": {"$ref": "#/$defs/count"},
+        "kernels": {"const": ["new", "proved"]},
+        "checked_items": {"type": "integer", "minimum": 1},
+        "content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "expect": {"type": "string"},
+        "statements": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+      },
+      "if": {"properties": {"status": {"const": "checked"}}},
+      "then": {"required": ["library", "declarations", "modules", "kernel_build", "native_answers", "kernels", "checked_items", "statements"]}
+    },
+    "merge": {
+      "type": "object",
+      "required": ["plan_sha256", "shards"],
+      "properties": {
+        "plan_sha256": {"$ref": "#/$defs/sha256"},
+        "shards": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["index", "sha256", "selected", "jobs", "duration_ms", "exit_code"],
+            "properties": {
+              "index": {"$ref": "#/$defs/count"},
+              "sha256": {"$ref": "#/$defs/sha256"},
+              "selected": {"$ref": "#/$defs/count"},
+              "jobs": {"type": "integer", "minimum": 1, "maximum": 256},
+              "duration_ms": {"type": "number", "minimum": 0},
+              "exit_code": {"enum": [0, 1, 3]}
+            }
+          }
+        }
+      }
+    },
+    "suites": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["label", "source", "timeout_ms"],
+        "properties": {
+          "label": {"type": "string", "minLength": 1},
+          "source": {"enum": ["artifacts", "bazel"]},
+          "manifest_sha256": {"$ref": "#/$defs/sha256"},
+          "plain_sha256": {"$ref": "#/$defs/sha256"},
+          "io_sha256": {"$ref": "#/$defs/sha256"},
+          "timeout_ms": {"type": ["integer", "null"], "minimum": 1}
+        }
+      }
+    },
+    "problem": {
+      "type": ["object", "null"],
+      "required": ["kind", "message", "target", "log"],
+      "properties": {
+        "kind": {"type": "string"},
+        "message": {"type": "string"},
+        "target": {"type": "string"},
+        "log": {"type": "string"}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["discovered", "matched", "selected", "attempts", "passed", "flaky", "failed", "errors", "ignored", "skipped", "cancelled"],
+      "additionalProperties": {"$ref": "#/$defs/count"}
+    },
+    "tests": {"type": "array", "items": {"$ref": "#/$defs/test"}}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "count": {"type": "integer", "minimum": 0},
+    "outcome": {
+      "enum": ["passed", "return_error", "missing_panic", "wrong_message", "incomplete_message", "assertion", "panic", "trap", "signal", "unexpected_exit", "unknown_id", "timeout", "infrastructure", "cancelled", "ignored", "fail_fast", "dispatch_io", "unclassified"]
+    },
+    "test": {
+      "type": "object",
+      "required": ["suite", "id", "name", "ignored", "expected_panic", "expected_hex", "status", "outcome", "duration_us", "attempts", "reproduce"],
+      "properties": {
+        "suite": {"type": "string"},
+        "id": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+        "name": {"type": "string", "minLength": 1},
+        "ignored": {"type": "boolean"},
+        "expected_panic": {"type": "boolean"},
+        "expected_hex": {"type": "string", "pattern": "^([0-9a-f]{2})*$"},
+        "status": {"enum": ["listed", "passed", "flaky", "ignored", "failed", "error", "cancelled", "skipped"]},
+        "outcome": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/outcome"}]},
+        "duration_us": {"$ref": "#/$defs/count"},
+        "reproduce": {"type": "string"},
+        "attempts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["number", "processes"],
+            "properties": {
+              "number": {"type": "integer", "minimum": 1},
+              "outcome": {"$ref": "#/$defs/outcome"},
+              "processes": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/process"}}
+            }
+          }
+        }
+      }
+    },
+    "process": {
+      "type": "object",
+      "required": ["route", "kind", "code", "outcome", "duration_us", "peak_rss_kib", "stdout_bytes", "stderr_bytes", "stdout_truncated", "stderr_truncated", "stdout", "stderr"],
+      "properties": {
+        "route": {"enum": ["plain", "io"]},
+        "kind": {"enum": ["exit", "signal", "timeout", "cancel", "infra"]},
+        "code": {"$ref": "#/$defs/count"},
+        "outcome": {"$ref": "#/$defs/outcome"},
+        "duration_us": {"$ref": "#/$defs/count"},
+        "peak_rss_kib": {"$ref": "#/$defs/count"},
+        "location": {
+          "type": "object",
+          "required": ["file", "line", "column"],
+          "properties": {
+            "file": {"type": "string", "minLength": 1},
+            "line": {"type": "integer", "minimum": 1},
+            "column": {"type": "integer", "minimum": 1}
+          }
+        },
+        "stdout_bytes": {"$ref": "#/$defs/count"},
+        "stderr_bytes": {"$ref": "#/$defs/count"},
+        "stdout_truncated": {"type": "boolean"},
+        "stderr_truncated": {"type": "boolean"},
+        "stdout_budget_omitted_bytes": {"type": "integer", "minimum": 1},
+        "stderr_budget_omitted_bytes": {"type": "integer", "minimum": 1},
+        "stdout": {"type": "string"},
+        "stderr": {"type": "string"},
+        "stdout_base64": {"type": "string", "contentEncoding": "base64"},
+        "stderr_base64": {"type": "string", "contentEncoding": "base64"},
+        "cleanup_errno": {"type": "integer", "minimum": 1},
+        "deadline_exhausted": {"const": true}
+      }
+    }
+  }
+}

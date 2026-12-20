@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+load("//bazel:defs.bzl", "rattle_harness_test")
+
+rattle_library(
+    name = "scenarios",
+    tags = ["manual"],
+    deps = ["@rattle//library/std"],
+)
+
+# Intentional failures for test_rattle.py. Keep them out of the normal suite.
+rattle_harness_test(
+    name = "scenarios_test",
+    size = "small",
+    crate = ":scenarios",
+    data = ["input.txt"],
+    env = {"RATTLE_DATA": "tests/scenarios/input.txt"},
+    tags = ["manual"],
+)

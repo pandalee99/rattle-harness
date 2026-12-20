@@ -1,0 +1,8 @@
+//! The test body is safe. No harness can establish its IO precondition.
+
+#[test]
+fn impossible_start()
+    requires io { ⊥ }
+    always io { ⊤ }
+{
+}

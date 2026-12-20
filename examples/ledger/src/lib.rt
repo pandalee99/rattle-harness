@@ -1,0 +1,88 @@
+//! A debit either preserves every remaining cent or refuses the transaction.
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.std.specs.System.Io use Own, Writes };
+
+#[total]
+pub fn debit(balance: u32, amount: u32) -> Option<u32>
+    ensures paid { amount ≤ balance → result ≡ Some (balance - amount) }
+    ensures declined { balance < amount → result ≡ None }
+{
+    if amount > balance {
+        return None;
+    }
+    Some(balance - amount)
+}
+
+/// Issue the first write to stdout. The caller checks for a short write.
+pub fn write_receipt(receipt: &[u8]) -> Result<usize, std::io::Errno>
+    requires { 0 < length receipt.now }
+    requires io { [] ≡ io.old }
+    always io { Own (Writes 1 receipt.now io.old) io.log }
+{
+    std::io::write(1, receipt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::debit;
+
+    #[test]
+    fn pays_part() {
+        assert_eq!(debit(300, 125), Some(175));
+    }
+
+    #[test]
+    fn refuses_overdraft() {
+        assert_eq!(debit(8, 9), None);
+    }
+
+    #[test]
+    #[total]
+    fn pays_in_full() -> u8
+        ensures { result ≡ 0 }
+    {
+        match debit(18, 18) {
+            Some(0) => 0,
+            _ => 1,
+        }
+    }
+
+    #[test]
+    #[unconfined]
+    fn pays_in_two_steps() -> Result<(), u8> {
+        let after = debit(100, 47).ok_or(1u8)?;
+        if debit(after, 53) == Some(0) { Ok(()) } else { Err(2) }
+    }
+
+    #[test]
+    #[should_panic]
+    fn rejected_payment_has_no_receipt() {
+        debit(0, 1).expect("insufficient funds");
+    }
+
+    #[test]
+    #[ignore = "checks a million pairs of amounts"]
+    fn compare_with_checked_subtraction() {
+        for balance in 0u32..1024 {
+            for amount in 0u32..1024 {
+                assert_eq!(debit(balance, amount), balance.checked_sub(amount));
+            }
+        }
+    }
+
+    mod receipts {
+        use super::super::write_receipt;
+        use super::debit;
+
+        #[test]
+        fn writes_paid_amount()
+            requires io { [] ≡ io.old }
+            always io { ⊤ }
+        {
+            assert!(matches!(debit(9, 9), Some(0)));
+            assert!(matches!(write_receipt(b"paid 9\n"), Ok(7)));
+        }
+    }
+}

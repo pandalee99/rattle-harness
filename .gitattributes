@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.rt text
+*.antt text
+*.bzl text
+*.bazel text
+*.svg text
+*.md text
+*.sh text
+*.png binary
+*.zip binary
+*.gz binary

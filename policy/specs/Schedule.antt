@@ -1,0 +1,90 @@
+-- The scheduler contracts and their consequences. This file imports only
+-- AnTT libraries so it can also be checked independently of the compiler.
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub assigned : ℕ → ℕ → ℕ → Bool
+assigned id index count = ltb 0 count && eqb (id % count) index
+
+abbrev pub capacity : ℕ → ℕ → ℕ → Bool → ℕ
+capacity cap active waiting stopped = cond stopped 0 (min (cap - active) waiting)
+
+abbrev pub more : ℕ → ℕ → Bool → Bool
+more attempt limit stopped = not stopped && ltb 0 attempt && leb attempt limit
+
+abbrev pub in_budget : ℕ → ℕ → Bool
+in_budget attempt limit = ltb 0 attempt && leb attempt (limit + 1)
+
+abbrev pub status : Bool → Bool → Bool → Bool → Bool → Bool → ℕ
+status cancelled infra failed flaky strict empty =
+    cond cancelled 130 (cond infra 3
+        (cond (failed || (flaky && strict)) 1 (cond empty 5 0)))
+
+pub unique-shard :
+    (id count i j : ℕ) → assigned id i count ≡ true →
+    assigned id j count ≡ true → i ≡ j
+unique-shard id count i j left right = grind
+
+pub covers :
+    (id count : ℕ) → 0 < count →
+    (i : ℕ) × (i < count) × (assigned id i count ≡ true)
+covers id count positive = (id % count, mod-lt id positive, grind)
+
+pub no-overbooking :
+    (cap active waiting : ℕ) (stopped : Bool) → active ≤ cap →
+    active + capacity cap active waiting stopped ≤ cap
+no-overbooking cap active waiting stopped valid = grind
+
+pub finite-retries :
+    (attempt limit : ℕ) (stopped : Bool) → more attempt limit stopped ≡ true →
+    (stopped ≡ false) × (0 < attempt) × (attempt + 1 ≤ limit + 1)
+finite-retries attempt limit stopped step = (grind, grind, grind)
+
+pub first-attempt :
+    (limit : ℕ) → in_budget 1 limit ≡ true
+first-attempt limit = grind
+
+pub retry-preserves-budget :
+    (attempt limit : ℕ) (stopped : Bool) → more attempt limit stopped ≡ true →
+    (in_budget attempt limit ≡ true) × (in_budget (attempt + 1) limit ≡ true)
+retry-preserves-budget attempt limit stopped step = (grind, grind)
+
+pub last-attempt :
+    (limit : ℕ) (stopped : Bool) → more (limit + 1) limit stopped ≡ false
+last-attempt limit stopped = grind
+
+pub success-sound :
+    (cancelled infra failed flaky strict empty : Bool) →
+    status cancelled infra failed flaky strict empty ≡ 0 →
+    (cancelled ≡ false) × (infra ≡ false) × (failed ≡ false) ×
+    (strict ≡ true → flaky ≡ false) × (empty ≡ false)
+success-sound cancelled infra failed flaky strict empty ok =
+    (grind, grind, grind, λ enforced. grind, grind)
+
+pub valid-shard :
+    (id index count : ℕ) → assigned id index count ≡ true → index < count
+valid-shard id index count member =
+    let positive : 0 < count = grind in grind (mod-lt id positive)
+
+pub saturates :
+    (cap active waiting : ℕ) → active ≤ cap → cap ≤ active + waiting →
+    active + capacity cap active waiting false ≡ cap
+saturates cap active waiting valid enough = grind
+
+pub stopped-is-quiescent :
+    (cap active waiting attempt limit : ℕ) →
+    (capacity cap active waiting true ≡ 0) × (more attempt limit true ≡ false)
+stopped-is-quiescent cap active waiting attempt limit = (refl, refl)
+
+pub retry-progress :
+    (attempt limit : ℕ) (stopped : Bool) → more attempt limit stopped ≡ true →
+    limit + 1 - (attempt + 1) < limit + 1 - attempt
+retry-progress attempt limit stopped step = grind
+
+pub success-complete :
+    (flaky strict : Bool) → (strict ≡ true → flaky ≡ false) →
+    status false false false flaky strict false ≡ 0
+success-complete flaky strict acceptable = grind

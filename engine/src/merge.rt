@@ -1,0 +1,236 @@
+//! Offline audit of complete CI partitions. A reported pass must follow
+//! from the same observations as a live pass. No test process is started.
+//! The ordering of parallel completions is not part of a saved report.
+use crate::plan::{self, Filters};
+use crate::run::{self, Counts};
+use crate::wire::{self, number};
+use catalog::Entry;
+use policy::{Action, Outcome, Ticket};
+use std::collections::{HashMap, HashSet};
+
+struct Review {
+    pending: HashMap<(usize, u64), (Entry, usize)>,
+    seed: Option<u64>,
+    shards: usize,
+    retries: usize,
+    strict: bool,
+    fast: bool,
+    skip_ignored: bool,
+}
+
+fn fields<'a>(line: &'a str, tag: &str, count: usize) -> Result<Vec<&'a str>, String> {
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() != count || parts[0] != tag {
+        return Err(format!("expected {} frame during shard review", tag));
+    }
+    Ok(parts)
+}
+
+fn inventory(header: &str) -> Result<Review, String> {
+    let args = fields(header, "RTM1", 10)?;
+    let suites = number(args[1])?;
+    let cases = number(args[2])?;
+    let shards = number(args[3])?;
+    let retries = number(args[4])?;
+    let mode = args[7];
+    let seed = if args[8] == "-" { None } else { Some(number(args[8])? as u64) };
+    let selectors = number(args[9])?;
+    if suites == 0 || cases == 0 || shards == 0 || retries > 100
+        || !matches!(mode, "skip" | "include" | "only")
+    {
+        return Err(String::from("invalid shard review configuration"));
+    }
+    let mut review = Review {
+        pending: HashMap::new(),
+        seed,
+        shards,
+        retries,
+        fast: wire::flag(args[5])?,
+        strict: wire::flag(args[6])?,
+        skip_ignored: mode == "skip",
+    };
+    let mut filters = Filters::default();
+    for _ in 0..selectors {
+        let line = wire::read_line()?;
+        let parts = fields(&line, "F", 3)?;
+        filters.add(parts[1], parts[2])?;
+    }
+    let mut names = HashSet::new();
+    for ordinal in 0..cases {
+        let line = wire::read_line()?;
+        let parts = fields(&line, "P", 3)?;
+        let suite = number(parts[1])?;
+        let entry = catalog::parse(parts[2])?;
+        if !filters.accepts(&entry) {
+            return Err(format!("{} does not match the plan filters", entry.name));
+        }
+        if suite >= suites || (mode == "only" && !entry.ignored)
+            || !names.insert((suite, entry.name.clone()))
+            || review.pending.insert((suite, entry.id), (entry, ordinal)).is_some()
+        {
+            return Err(String::from("duplicate or invalid entry in the unsharded plan"));
+        }
+    }
+    Ok(review)
+}
+
+/// Compare every declared outcome to the raw exit, signal or supervision
+/// event. In particular an exit code of 132 cannot stand for SIGILL.
+fn observation(entry: &Entry, index: usize) -> Result<(Outcome, usize, bool), String> {
+    let line = wire::read_line()?;
+    let Some((claimed, body)) = line.split_once('\t') else {
+        return Err(String::from("missing process evidence"));
+    };
+    let event = wire::event(body)?;
+    if event.index != index {
+        return Err(String::from("wrong process index in shard report"));
+    }
+    let outcome = run::classify(entry, &event).0;
+    if claimed != wire::description(outcome) {
+        return Err(format!(
+            "{}: reported {} but process evidence gives {}",
+            entry.name, claimed, wire::description(outcome),
+        ));
+    }
+    Ok((outcome, event.attempt, event.io))
+}
+
+impl Review {
+    fn take(&mut self, shard: usize, suite: usize, entry: Entry) -> Result<(Entry, usize), String> {
+        if !policy::belongs(entry.id, shard as u64, self.shards as u64) {
+            return Err(format!("{} belongs to a different shard", entry.name));
+        }
+        let Some((expected, ordinal)) = self.pending.remove(&(suite, entry.id)) else {
+            return Err(format!("duplicate or unplanned test {}", entry.name));
+        };
+        if expected.name != entry.name || expected.ignored != entry.ignored
+            || expected.panics != entry.panics || expected.expected != entry.expected
+        {
+            return Err(format!("{} differs from the unsharded plan", entry.name));
+        }
+        Ok((expected, ordinal))
+    }
+
+    fn replay(&self, entry: &Entry, index: usize, attempts: usize, can_stop: bool)
+        -> Result<(Action, bool), String>
+    {
+        if !policy::in_budget(attempts, self.retries) {
+            return Err(format!("{}: invalid attempt count", entry.name));
+        }
+        let mut ticket = Ticket::Plain(1);
+        loop {
+            let (outcome, attempt, io) = observation(entry, index)?;
+            // Only another case's terminal failure may have suppressed
+            // a retry. Require such a cause in this very shard below.
+            let last = attempt == attempts;
+            let action = policy::decide(outcome, attempt, self.retries, last && can_stop);
+            let Some(next) = policy::advance(ticket, attempt, io, self.retries, action) else {
+                return Err(format!("{}: wrong process route or attempt", entry.name));
+            };
+            if matches!(next, Ticket::Closed) {
+                if !last || matches!(action, Action::Interrupt) {
+                    return Err(format!("{}: inconsistent terminal attempt", entry.name));
+                }
+                let open = policy::decide(outcome, attempt, self.retries, false);
+                return Ok((action, policy::halt(open, self.fast, self.strict)));
+            }
+            if last && matches!(action, Action::Repeat) {
+                return Err(format!("{}: incomplete final attempt", entry.name));
+            }
+            ticket = next;
+        }
+    }
+
+    fn shard(&mut self, shard: usize, size: usize, code: usize, jobs: usize) -> Result<Counts, String> {
+        let mut counts = Counts::default();
+        let can_stop = self.fast && code != 0;
+        let mut cause = false;
+        let mut started = 0usize;
+        let mut held = 0usize;
+        let mut skipping = false;
+        let mut previous = None;
+        for index in 0..size {
+            let line = wire::read_line()?;
+            let parts = fields(&line, "C", 5)?;
+            let status = parts[2];
+            let attempts = number(parts[3])?;
+            let (entry, ordinal) = self.take(shard, number(parts[1])?, catalog::parse(parts[4])?)?;
+            // Results are saved in dispatch order. Equal IDs in different
+            // suites keep their relative order under the stable shuffle.
+            let key = if let Some(seed) = self.seed { plan::order(entry.id, seed) } else { 0 };
+            if let Some((prior, position)) = previous {
+                if key < prior || (key == prior && ordinal <= position) {
+                    return Err(format!("{}: inconsistent shard order", entry.name));
+                }
+            }
+            previous = Some((key, ordinal));
+            if self.skip_ignored && entry.ignored {
+                if status != "ignored" || attempts != 0 {
+                    return Err(format!("{}: ignored policy mismatch", entry.name));
+                }
+                counts.skipped(true);
+            } else if status == "skipped" && can_stop && attempts == 0 {
+                // The first dispatch fills the pool before observing any failure.
+                if started < jobs {
+                    return Err(format!("{}: skipped before filling the pool", entry.name));
+                }
+                skipping = true;
+                counts.skipped(false);
+            } else {
+                // Each earlier stop-causing case must still occupy a slot
+                // when this case starts. Otherwise dispatch had already stopped.
+                if policy::slots(jobs, held, 1, skipping) == 0 {
+                    return Err(format!("{}: impossible dispatch after fail-fast", entry.name));
+                }
+                let (action, halted) = self.replay(&entry, index, attempts, can_stop)?;
+                cause = cause || halted;
+                started += 1;
+                if policy::halt(action, self.fast, self.strict) {
+                    held += 1;
+                }
+                if counts.record(action) != status {
+                    return Err(format!("{}: status contradicts its attempts", entry.name));
+                }
+            }
+        }
+        if cause != can_stop || counts.code(false, self.strict, false) as usize != code {
+            return Err(format!("shard {}: contradictory exit or fail-fast evidence", shard));
+        }
+        Ok(counts)
+    }
+}
+
+pub fn verify(header: &str) -> Result<(), String> {
+    let mut review = inventory(header)?;
+    let total = review.pending.len();
+    let mut seen = HashSet::new();
+    let mut counts = Counts::default();
+    let mut code = 0;
+    for _ in 0..review.shards {
+        let line = wire::read_line()?;
+        let parts = fields(&line, "S", 5)?;
+        let shard = number(parts[1])?;
+        let size = number(parts[2])?;
+        let claimed = number(parts[3])?;
+        let jobs = number(parts[4])?;
+        if shard >= review.shards || !seen.insert(shard) || size > review.pending.len()
+            || !matches!(claimed, 0 | 1 | 3) || jobs == 0 || jobs > 256
+        {
+            return Err(format!("duplicate or invalid shard {}", shard));
+        }
+        let local = review.shard(shard, size, claimed, jobs)?;
+        code = policy::merge_code(code, claimed as u8);
+        counts.append(&local);
+    }
+    if wire::read_line()? != "END" {
+        return Err(String::from("unexpected trailing shard data"));
+    }
+    if !review.pending.is_empty() || counts.total() != total {
+        return Err(format!("missing {} planned test(s)", review.pending.len()));
+    }
+    if code != counts.code(false, review.strict, false) {
+        return Err(String::from("shard exits disagree with aggregate results"));
+    }
+    counts.announce(code);
+    Ok(())
+}

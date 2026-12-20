@@ -1,0 +1,13 @@
+//! This passes the example input but violates its contract on every nonzero input.
+
+#[total]
+pub fn identity(value: u8) -> u8
+    ensures { result ≡ value }
+{
+    0
+}
+
+#[test]
+fn zero() {
+    assert_eq!(identity(0), 0);
+}

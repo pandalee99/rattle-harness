@@ -1,0 +1,51 @@
+# Used only for negative analysis checks. No artifacts from here are executed.
+load("@rattle//bazel:rules.bzl", "rattle_test")
+load("@rattle_harness//bazel:defs.bzl", "rattle_harness_test")
+
+rattle_harness_test(
+    name = "mismatch",
+    crate = "//:wallet",
+    native_test = "@rattle//tests/runner/headers:headers_test",
+    tags = ["manual"],
+)
+
+rattle_harness_test(
+    name = "omitted",
+    crate = "@rattle//tools/frames/hooks/tests:matching_tests",
+    native_test = "@rattle//tools/frames/hooks/tests:matching_tests_run",
+    tags = ["manual"],
+)
+
+rattle_harness_test(
+    name = "partial",
+    crate = "@rattle//compiler/proving/proof-terms/tests/examples/recursion/returned",
+    tags = ["manual"],
+)
+
+rattle_harness_test(
+    name = "deferred",
+    crate = "@rattle//tools/format",
+    tags = ["manual"],
+)
+
+rattle_harness_test(
+    name = "logical",
+    crate = "@rattle//tests/prover/axioms/digits",
+    native_test = "@rattle//tests/prover/axioms/digits:digits_test",
+    tags = ["manual"],
+)
+
+rattle_test(
+    name = "foreign",
+    axioms = ["wallet"],
+    cc_deps = [],
+    crate = "//:wallet",
+    tags = ["manual"],
+)
+
+rattle_harness_test(
+    name = "conditional",
+    crate = "//:wallet",
+    native_test = ":foreign",
+    tags = ["manual"],
+)

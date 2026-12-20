@@ -1,0 +1,34 @@
+//! The compiler's test catalog, byte-level panic diagnostics and test selectors.
+//! No file or process operations live here. The caller owns the manifest and stderr.
+
+#![targets("x86_64-linux")]
+
+mod checks;
+mod manifest;
+mod messages;
+mod selection;
+
+pub use checks::matches_module;
+pub use manifest::{Entry, decode_hex, parse};
+pub use messages::{assertion, contains, panic_diagnostic, panic_message};
+pub use selection::glob;
+
+#[cfg(test)]
+mod tests;
+
+ghost { from Rattle.core.specs.Text.Char use digit_value };
+
+/// Decode one complete pair. Invalid input must not silently turn into a wildcard
+/// by producing an empty expected message.
+#[total]
+fn hex_pair(high: u8, low: u8) -> Option<u8>
+    ensures {
+        let h = digit_value high in
+        let l = digit_value low in
+        result ≡ cond (ltb h 16 && ltb l 16) (Some (16 * h + l)) None
+    }
+{
+    let h = (high as char).to_digit(16)?;
+    let l = (low as char).to_digit(16)?;
+    Some((16 * h + l) as u8)
+}

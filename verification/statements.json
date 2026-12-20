@@ -1,0 +1,21 @@
+{
+  "native_extensions": [
+    "nat"
+  ],
+  "content_sha256": "1ae43ed2cb9a28bfcf9c8cfba41b3865693ffc81b4220a081a3554ede1443493",
+  "statements": {
+    "Schedule.covers": "db7db145db2458407d0dc8310483fb319efb6ef10a053f3895ee72d6ba1853b1",
+    "Schedule.finite-retries": "6984eb9a85af7be78e2e1cff344faa1756327c2e04777c0304ff2b94949fbbc9",
+    "Schedule.first-attempt": "7a52ad181e10c0704b64f235ec3c9460f662b22e99078bc33e06f85b65a464f7",
+    "Schedule.last-attempt": "9201cdd2bf143d675f287895a6b631c21aa1a5147b466fbab1743a5052928bdb",
+    "Schedule.no-overbooking": "2d34a030aafd98c34e53b5485a969afa0d878147f96c613dccf9a207363b4ff7",
+    "Schedule.retry-preserves-budget": "185c865548e7756c2fda9fb038d201fbc4d2135708a353e8007cf8996d49d655",
+    "Schedule.retry-progress": "937f409bc2740bcdf425d45392c4d987eaf8aa850e8398818ac3e75785c12eb5",
+    "Schedule.saturates": "148ff474c0fb0e297d58921a633be8241b928516be76e8dd0a26c899c6dda01d",
+    "Schedule.stopped-is-quiescent": "eba6188de5ef4085d691a24c47f70fe4e64bd0cf691349cc34de01c2caa0bdd1",
+    "Schedule.success-complete": "e8e093a60a6048b88f3d829ff5ec1a2a511ad35037c62de1f82f41391374f368",
+    "Schedule.success-sound": "2f0ce97828284d0667564ba3ff6db61d60c9d47f44c796dacda945ae28ed8e65",
+    "Schedule.unique-shard": "0c1f04629aa28ff5a60501367f40df18e3be2fc4f5df962cd323b4272314d895",
+    "Schedule.valid-shard": "1484854b698b4020214208a99330df4368c0e29a33c0aca932f3769c8567c87a"
+  }
+}

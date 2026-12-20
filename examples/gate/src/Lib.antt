@@ -1,0 +1,13 @@
+-- A release requires evidence of both the source proof and the runtime check.
+-- This is a small, standalone logic example with no library or native imports.
+abbrev pub Accepted : Type 0 → Type 0 → Type 1
+Accepted Proof Test = (R : Type 0) → (Proof → Test → R) → R
+
+pub release : (Proof Test : Type 0) → Proof → Test → Accepted Proof Test
+release Proof Test p t R f = f p t
+
+pub has-proof : (Proof Test : Type 0) → Accepted Proof Test → Proof
+has-proof Proof Test ok = ok Proof (λ p t. p)
+
+pub has-test : (Proof Test : Type 0) → Accepted Proof Test → Test
+has-test Proof Test ok = ok Test (λ p t. t)

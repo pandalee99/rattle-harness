@@ -1,0 +1,15 @@
+//! Fixture for scripts/benchmark.py --real N --workload ledger.
+//! Each generated #[test] covers a different 1024 x 1024 block.
+
+#![targets("x86_64-linux")]
+
+#[cfg(test)]
+fn check_block(block: u16) {
+    // A 16-bit block number keeps both upper bounds in range.
+    let start = (block as u32) * 1024;
+    for balance in start..start + 1024 {
+        for amount in start..start + 1024 {
+            assert_eq!(ledger::debit(balance, amount), balance.checked_sub(amount));
+        }
+    }
+}

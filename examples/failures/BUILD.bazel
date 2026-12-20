@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+load("//bazel:defs.bzl", "rattle_harness_test")
+
+# Explicit labels only. `bazel test //...` must stay green.
+rattle_library(
+    name = "failures",
+    tags = ["manual"],
+    deps = ["@rattle//library/std"],
+)
+
+rattle_harness_test(
+    name = "failures_test",
+    size = "small",
+    crate = ":failures",
+    tags = ["manual"],
+)

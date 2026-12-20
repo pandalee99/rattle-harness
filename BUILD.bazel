@@ -1,0 +1,31 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("//bazel:defs.bzl", "rattle_launcher")
+
+exports_files(["host/rattle-test"])
+
+filegroup(
+    name = "host_files",
+    srcs = glob(
+        ["host/*.py"],
+        allow_empty = True,
+    ),
+    visibility = ["//visibility:public"],
+)
+
+cc_binary(
+    name = "rt-guard",
+    srcs = ["guard/guard.c"],
+    copts = [
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+rattle_launcher(
+    name = "rattle-test",
+    visibility = ["//visibility:public"],
+)

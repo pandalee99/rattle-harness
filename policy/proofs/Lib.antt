@@ -1,0 +1,133 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.Nat use mod-lt
+from RattleGenerated.Prelude use Bool, false, refl, true, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌, ◌⊎◌, Some
+from Rattle.policy.types use
+    Accept, Error, Flaky, IncompleteMessage, Infrastructure, MissingId, Outcome,
+    Passed, Redirect, Repeat, TryIo, Termination, Exit, Signal, Action, Ticket, Closed, Plain, Io
+from Rattle.policy.specs use advance, combined, current, disposition, exited, halt, observed, signaled, valid_status
+
+pub ruleset default_tactic = (auto, mod-lt)
+
+-- Success requires a specific observation. No shell status can stand for a signal.
+pub exit-success :
+    (code : ℕ) (io expected : Bool) → exited code io expected ≡ Passed →
+    (code ≡ 50) × (expected ≡ false)
+exit-success code io expected ok = (grind, grind)
+
+pub single-redirect :
+    (code : ℕ) (io expected : Bool) → exited code io expected ≡ TryIo →
+    (code ≡ 52) × (io ≡ false)
+single-redirect code io expected step = (grind, grind)
+
+pub accepted-signal :
+    (signal : ℕ) (expected constrained complete matched assertion : Bool) →
+    signaled signal expected constrained complete matched assertion ≡ Passed →
+    (signal ≡ 4) × (expected ≡ true) ×
+    (constrained ≡ true → (complete ≡ true) × (matched ≡ true))
+accepted-signal signal expected constrained complete matched assertion ok =
+    (grind, grind, λ needs-text. (grind, grind))
+
+pub accepted-only-after-pass :
+    (out : Outcome) (attempt limit : ℕ) (stopped : Bool) →
+    (disposition out attempt limit stopped ≡ Accept) ⊎
+    (disposition out attempt limit stopped ≡ Flaky) → out ≡ Passed
+accepted-only-after-pass out attempt limit stopped ok = grind
+
+-- Both live attempts and recorded attempts go through this same composition.
+-- No timeout, interruption or monitor failure can justify either kind of pass.
+pub accepted-observation :
+    (kind : Termination) (code : ℕ) (io expected constrained complete matched assertion : Bool)
+    (attempt limit : ℕ) (stopped : Bool) →
+    let action = disposition (observed kind code io expected constrained complete matched assertion)
+        attempt limit stopped in
+    (action ≡ Accept) ⊎ (action ≡ Flaky) →
+    (valid_status kind code ≡ true) ×
+    (expected ≡ false → (kind ≡ Exit) × (code ≡ 50)) ×
+    (expected ≡ true → (kind ≡ Signal) × (code ≡ 4) ×
+        (constrained ≡ true → (complete ≡ true) × (matched ≡ true)))
+accepted-observation kind code io expected constrained complete matched assertion attempt limit stopped ok =
+    let passed = accepted-only-after-pass
+        (observed kind code io expected constrained complete matched assertion) attempt limit stopped ok in
+    (grind, λ ordinary. (grind, grind), λ panic. (grind, grind, λ required. (grind, grind)))
+
+pub missing-evidence-is-terminal :
+    (attempt limit : ℕ) (stopped : Bool) →
+    (disposition Infrastructure attempt limit stopped ≡ Error) ×
+    (disposition MissingId attempt limit stopped ≡ Error) ×
+    (disposition IncompleteMessage attempt limit stopped ≡ Error)
+missing-evidence-is-terminal attempt limit stopped = (grind, grind, grind)
+
+pub accepted-is-in-budget :
+    (out : Outcome) (attempt limit : ℕ) (stopped : Bool) →
+    (disposition out attempt limit stopped ≡ Accept) ⊎
+    (disposition out attempt limit stopped ≡ Flaky) →
+    (0 < attempt) × (attempt ≤ limit + 1)
+accepted-is-in-budget out attempt limit stopped ok = (grind, grind)
+
+pub retry-requires-open-pool :
+    (out : Outcome) (attempt limit : ℕ) (stopped : Bool) →
+    disposition out attempt limit stopped ≡ Repeat →
+    (stopped ≡ false) × (attempt ≤ limit)
+retry-requires-open-pool out attempt limit stopped retry = (grind, grind)
+
+pub no-premature-stop :
+    (fast strict : Bool) →
+    (halt Accept fast strict ≡ false) × (halt Repeat fast strict ≡ false) ×
+    (halt Redirect fast strict ≡ false) × (halt Flaky fast false ≡ false)
+no-premature-stop fast strict = (refl, refl, refl, grind)
+
+-- CI may download the shards in any order and reduce them in batches.
+pub merge-success :
+    (a b : ℕ) → combined a b ≡ 0 → (a ≡ 0) × (b ≡ 0)
+merge-success a b ok = (grind, grind)
+
+pub merge-commutes :
+    (a b : ℕ) → combined a b ≡ combined b a
+merge-commutes a b = grind
+
+pub merge-associates :
+    (a b c : ℕ) → combined (combined a b) c ≡ combined a (combined b c)
+merge-associates a b c = grind
+
+-- Count the most observations still possible, including IO redirects.
+-- Neither a retry nor a redirect can keep this rank unchanged.
+abbrev remaining : Ticket → ℕ → ℕ
+remaining ticket limit =
+    elim ticket [
+        Closed ↦ 0
+      | Plain n ↦ (limit + 2 - n) + (limit + 2 - n)
+      | Io n ↦ (limit + 2 - n) + (limit + 1 - n)
+    ]
+
+pub initial-bound :
+    (limit : ℕ) → limit ≤ 100 → remaining (Plain 1) limit ≤ 202
+initial-bound limit bound = grind
+
+pub current-only :
+    (ticket next : Ticket) (attempt : ℕ) (io : Bool) (limit : ℕ) (action : Action) →
+    advance ticket attempt io limit action ≡ Some next →
+    (current ticket attempt io ≡ true) × (0 < attempt) × (attempt ≤ limit + 1)
+current-only ticket next attempt io limit action step = (grind, grind, grind)
+
+pub advance-progress :
+    (ticket next : Ticket) (attempt : ℕ) (io : Bool) (limit : ℕ) (action : Action) →
+    advance ticket attempt io limit action ≡ Some next →
+    remaining next limit < remaining ticket limit
+advance-progress ticket next attempt io limit action step = grind
+
+pub no-event-replay :
+    (ticket next : Ticket) (attempt : ℕ) (io : Bool) (limit : ℕ) (action : Action) →
+    advance ticket attempt io limit action ≡ Some next →
+    current next attempt io ≡ false
+no-event-replay ticket next attempt io limit action step = grind
+
+pub retry-and-redirect :
+    (ticket next : Ticket) (attempt : ℕ) (io : Bool) (limit : ℕ) (action : Action) →
+    advance ticket attempt io limit action ≡ Some next →
+    (action ≡ Redirect → (io ≡ false) × (next ≡ Io attempt)) ×
+    (action ≡ Repeat → (attempt ≤ limit) × (next ≡ Plain (attempt + 1)))
+retry-and-redirect ticket next attempt io limit action step =
+    (λ redirect. (grind, grind), λ retry. (grind, grind))

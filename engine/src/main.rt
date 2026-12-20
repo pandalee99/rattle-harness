@@ -1,0 +1,34 @@
+//! The native scheduler. The host can supply a manifest and OS observations.
+//! It cannot pick a verdict, choose the retry path or synthesize a summary.
+//! Rattle's Rust dialect keeps checked arithmetic and bounds checks at the
+//! variable-length input boundary. All decisions in policy use plain Rattle.
+
+#![dialect(Rust)]
+
+mod merge;
+mod plan;
+mod run;
+mod wire;
+
+#[cfg(test)]
+mod tests;
+
+fn drive() -> Result<(), String> {
+    let header = wire::read_line()?;
+    if header.starts_with("RTM1\t") {
+        return merge::verify(&header);
+    }
+    let config = wire::config(&header)?;
+    let plan = plan::collect(config)?;
+    run::execute(plan)
+}
+
+fn main() -> u8 {
+    match drive() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("rattle_core: {}", error);
+            3
+        }
+    }
+}

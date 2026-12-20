@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Reproducible archive metadata. Binary reproducibility is separately tested
+# by comparing two builds, never inferred from the tar flags.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+version=$(PYTHONPATH=host python3 -B -c 'from common import VERSION; print(VERSION)')
+name="rattle-test-$version-linux-x86_64"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+scripts/install "$stage/$name"
+install -D -m 755 scripts/install "$stage/$name/scripts/install"
+cp LICENSE NOTICE "$stage/$name/"
+cp docs/binary-release.md "$stage/$name/README.md"
+# Bundle a runnable example from the same verdict-checked build. The demo
+# never claims that replaying those three files checks the proof again.
+bazel=${BAZEL:-bazel}
+options=(--define=checked=off --run_validations --output_groups=default,_hidden_top_level_INTERNAL_,rattle_suite)
+if [[ -n ${RATTLE_SOURCE:-} ]]; then
+    options+=("--override_module=rattle=$(realpath "$RATTLE_SOURCE/rattle")")
+fi
+"$bazel" build "${options[@]}" --build --nobuild_tests_only --remote_download_outputs=all \
+    --build_event_json_file="$stage/ledger.bep" //examples/ledger:ledger_test
+demo="$stage/$name/demo"
+python3 -B scripts/materialize.py ledger "$stage/ledger.bep" "$demo"
+(cd examples/ledger && cp --parents -t "$demo" BUILD.bazel src/lib.rt proofs/Lib.antt)
+install -m 755 scripts/demo "$demo/run"
+env -u RT_ENGINE -u RT_GUARD "$demo/run" -q
+scripts/archive "$name" "$stage" "$name"

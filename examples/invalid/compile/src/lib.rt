@@ -1,0 +1,6 @@
+//! Deliberate name-resolution error in test-only code.
+
+#[test]
+fn missing_dependency() {
+    absent_function();
+}

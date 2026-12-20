@@ -1,0 +1,29 @@
+//! Tests for the external consumer constructed by check_rules.py.
+
+#[test]
+#[unconfined]
+fn reads_fixture() {
+    let tree = std::env::var("TEST_SRCDIR").unwrap();
+    let repo = std::env::var("TEST_WORKSPACE").unwrap();
+    let file = std::env::var("BALANCE_FILE").unwrap();
+    let path = format!("{tree}/{repo}/{file}");
+    let text = std::fs::read_to_string(path.as_str()).unwrap();
+    assert_eq!(text.as_str(), "175\n");
+}
+
+#[test]
+fn returns_zero() -> u8 {
+    0
+}
+
+#[test]
+#[should_panic]
+fn rejects_duplicate() {
+    panic!();
+}
+
+#[test]
+#[ignore]
+fn expensive_check() {
+    assert_eq!(300u32.checked_sub(125), Some(175));
+}

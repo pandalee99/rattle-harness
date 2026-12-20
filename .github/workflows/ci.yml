@@ -1,0 +1,48 @@
+name: Host checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: "3.10"
+          - os: ubuntu-24.04
+            python: "3.14"
+          - os: macos-latest
+            python: "3.13"
+          - os: windows-latest
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Read saved reports
+        run: python -IB tests/test_show.py -v
+      - name: Check the CLI, examples, installation and distribution
+        if: runner.os != 'Windows'
+        working-directory: tests
+        run: >-
+          python -B -m unittest -v
+          test_host test_tools test_docs test_release test_publish test_theorem
+          test_install test_downloads test_bundle test_schedule.ScheduleTools
+      - name: Exercise the Linux process monitor
+        if: runner.os == 'Linux'
+        working-directory: tests
+        run: python -B -m unittest -v test_guard test_cleanup test_faults

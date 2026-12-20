@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Recheck exactly the file imported by the Rattle contracts. This is an
+# additional mathematical check. A full Bazel build still binds it to MIR.
+set -euo pipefail
+unset CDPATH
+repo=$(cd "$(dirname "$0")/.." && pwd)
+both=0
+if [[ ${1:-} == --both ]]; then
+    both=1
+    shift
+fi
+if [[ $# -gt 1 || ${1:-} == -* ]]; then
+    echo 'Usage: scripts/check-schedule [--both] [ANTT_DIRECTORY]' >&2
+    exit 2
+fi
+source_dir=${RATTLE_SOURCE:-"$repo/../rattle"}
+antt_dir=$(cd "${1:-$source_dir/antt}" && pwd -P)
+
+# Follow host/audit.py's lookup order for each tool. A prebuilt checkout
+# may be read-only, with one or both executables outside PATH.
+resolve_tool() {
+    local name=$1 override=$2 path
+    if [[ -n $override ]]; then
+        printf '%s\n' "$override"
+        return
+    fi
+    # Bash 3.2 can report a non-executable match from PATH.
+    for path in "$(type -P "$name")" "$antt_dir/../rattle/build/cargo/release/$name" \
+        "$antt_dir/target/release/$name"; do
+        if [[ -f $path && -x $path ]]; then
+            printf '%s\n' "$path"
+            return
+        fi
+    done
+    # Command substitutions may clear errexit. Never run a leftover binary
+    # after a failed build, or treat Cargo's output as the executable path.
+    (cd "$antt_dir" && cargo build --locked --release --target-dir target --package "$name") >&2 || return
+    printf '%s\n' "$antt_dir/target/release/$name"
+}
+checker=$(resolve_tool antt "${ANTT:-}")
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+mkdir "$scratch/src"
+cp "$repo/policy/specs/Schedule.antt" "$scratch/src/Lib.antt"
+python3 - "$antt_dir/lib" "$scratch/antt-project.json" <<'PY'
+import json, sys
+lib, output = sys.argv[1:]
+with open(output, 'w', encoding='utf-8') as f:
+    json.dump({'name': 'Schedule', 'mounts': {'std': lib, 'native': lib + '/native'},
+               'native-extensions': ['nat']}, f)
+PY
+"$checker" check --no-cache -j 4 "$scratch/src"
+
+if ((both)); then
+    core=$(resolve_tool antt-core "${ANTT_CORE:-}")
+    # The no-cache check writes no finished modules. Make a fresh report
+    # and use the same inventory, statement and kernel checks as CI.
+    ANTT="$checker" ANTT_CORE="$core" python3 -B "$repo/host/rattle-test" verify \
+        --antt "$scratch" --expect "$repo/verification/statements.json"
+fi

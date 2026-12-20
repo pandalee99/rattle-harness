@@ -1,0 +1,9 @@
+-- Match the common length of two lists, allowing '?' (63) in the pattern.
+-- The caller also checks length equality. A shorter zip cannot authorize a match.
+from RattleGenerated.Prelude use Bool, List, eqb, ℕ, ◌||◌
+from RattleLanguage.Options use all, pair_up
+
+abbrev pub compatible : List ℕ → List ℕ → Bool
+compatible text part =
+    all (λ pair. eqb pair.1 63 || eqb pair.0 pair.1)
+        (pair_up {C = ℕ × ℕ} (λ byte token. (byte, token)) text part)

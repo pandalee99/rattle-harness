@@ -1,0 +1,316 @@
+//! Pure decisions shared by every execution path. No IO, FFI or ambient state.
+//! The contract of each public function applies to the entire input domain.
+
+#![targets("x86_64-linux")]
+
+/// Kept separate from the numeric code throughout live and offline replay.
+#[derive(Clone, Copy)]
+pub enum Termination {
+    Exit,
+    Signal,
+    Timeout,
+    Cancel,
+    Infra,
+}
+
+#[total]
+pub fn valid_status(kind: Termination, code: u32) -> bool
+    ensures { result ≡ specs.valid_status kind code }
+{
+    match kind {
+        Termination::Exit => code <= 255,
+        Termination::Signal | Termination::Cancel => code > 0 && code <= 64,
+        Termination::Timeout => code == 0,
+        Termination::Infra => code > 0 && code <= 4095,
+    }
+}
+
+/// The protocol separates process exits from signals. In particular, a normal
+/// exit with status 132 must never satisfy an expected panic.
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Passed,
+    TryIo,
+    ReturnError,
+    MissingPanic,
+    WrongMessage,
+    IncompleteMessage,
+    Assertion,
+    Panic,
+    Trapped,
+    Signaled,
+    UnexpectedExit,
+    MissingId,
+    TimedOut,
+    Cancelled,
+    Infrastructure,
+}
+
+#[total]
+pub fn on_exit(code: u32, io: bool, expected: bool) -> Outcome
+    ensures { result ≡ specs.exited code io expected }
+{
+    if code == 50 {
+        if expected {
+            return Outcome::MissingPanic;
+        }
+        return Outcome::Passed;
+    }
+    if code == 51 {
+        return Outcome::ReturnError;
+    }
+    if code == 52 {
+        if io {
+            return Outcome::MissingId;
+        }
+        return Outcome::TryIo;
+    }
+    Outcome::UnexpectedExit
+}
+
+/// A truncated message cannot establish a substring match. In particular the
+/// join between the head and tail of a diagnostic is not part of the log.
+#[total]
+pub fn on_panic(
+    expected: bool,
+    constrained: bool,
+    complete: bool,
+    matched: bool,
+    assertion: bool,
+) -> Outcome
+    ensures { result ≡ specs.panicked expected constrained complete matched assertion }
+{
+    if !expected {
+        if assertion {
+            return Outcome::Assertion;
+        }
+        return Outcome::Panic;
+    }
+    if !constrained {
+        return Outcome::Passed;
+    }
+    if !complete {
+        return Outcome::IncompleteMessage;
+    }
+    if matched {
+        return Outcome::Passed;
+    }
+    Outcome::WrongMessage
+}
+
+#[total]
+pub fn on_signal(
+    signal: u32,
+    expected: bool,
+    constrained: bool,
+    complete: bool,
+    matched: bool,
+    assertion: bool,
+) -> Outcome
+    ensures { result ≡ specs.signaled signal expected constrained complete matched assertion }
+{
+    if signal == 4 {
+        return on_panic(expected, constrained, complete, matched, assertion);
+    }
+    if signal == 5 {
+        return Outcome::Trapped;
+    }
+    Outcome::Signaled
+}
+
+/// The decision starts with an observed event, never an inferred shell status.
+#[total]
+pub fn observe(
+    kind: Termination,
+    code: u32,
+    io: bool,
+    expected: bool,
+    constrained: bool,
+    complete: bool,
+    matched: bool,
+    assertion: bool,
+) -> Outcome
+    ensures { result ≡ specs.observed kind code io expected constrained complete matched assertion }
+{
+    match kind {
+        Termination::Exit => on_exit(code, io, expected),
+        Termination::Signal => on_signal(code, expected, constrained, complete, matched, assertion),
+        Termination::Timeout => Outcome::TimedOut,
+        Termination::Cancel => Outcome::Cancelled,
+        Termination::Infra => Outcome::Infrastructure,
+    }
+}
+
+/// Use the compiler's stable ItemId directly. Malformed partitions select
+/// nothing, even if called independently of the CLI's validation.
+#[total]
+pub fn belongs(id: u64, index: u64, count: u64) -> bool
+    ensures { result ≡ specs.assigned id index count }
+    ensures valid { result ≡ true → index < count }
+{
+    if count == 0 {
+        return false;
+    }
+    id % count == index
+}
+
+/// Number of fresh logical tests this tick may reserve. An IO dispatch or a
+/// retry reuses its slot, so neither can inflate concurrency.
+#[total]
+pub fn slots(cap: usize, active: usize, waiting: usize, stopped: bool) -> usize
+    ensures { result ≡ specs.capacity cap active waiting stopped }
+    ensures pending { result ≤ waiting }
+    ensures bound { active ≤ cap → active + result ≤ cap }
+{
+    if stopped || active >= cap {
+        return 0;
+    }
+    let free = cap - active;
+    if free < waiting { free } else { waiting }
+}
+
+/// `attempt` starts at one. The CLI caps the retry limit separately.
+#[total]
+pub fn retry(attempt: usize, limit: usize, stopped: bool) -> bool
+    ensures { result ≡ specs.more attempt limit stopped }
+    ensures bound { result ≡ true → attempt + 1 ≤ limit + 1 }
+{
+    !stopped && attempt != 0 && attempt <= limit
+}
+
+/// Terminal priority is deliberate. A broken protocol is never a flaky test.
+#[total]
+pub fn exit_code(
+    cancelled: bool,
+    infrastructure: bool,
+    failed: bool,
+    flaky: bool,
+    strict: bool,
+    empty: bool,
+) -> u8
+    ensures { result ≡ specs.status cancelled infrastructure failed flaky strict empty }
+{
+    if cancelled {
+        return 130;
+    }
+    if infrastructure {
+        return 3;
+    }
+    if failed || (flaky && strict) {
+        return 1;
+    }
+    if empty {
+        return 5;
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Reduce a set of completed shards without treating an abnormal exit as a pass.
+#[total]
+pub fn merge_code(left: u8, right: u8) -> u8
+    ensures { result ≡ specs.combined left right }
+    ensures left_ok { result ≡ 0 → left ≡ 0 }
+    ensures right_ok { result ≡ 0 → right ≡ 0 }
+{
+    if left > 1 || right > 1 {
+        return 3;
+    }
+    if left == 1 { 1 } else { right }
+}
+
+/// A redirect is still part of the initial attempt. A missing id in both
+/// harnesses, an incomplete required diagnostic or an OS error invalidates
+/// the run. Retrying such an error could turn lost evidence into a pass.
+#[derive(Clone, Copy)]
+pub enum Action {
+    Accept,
+    Flaky,
+    Redirect,
+    Repeat,
+    Reject,
+    Error,
+    Interrupt,
+}
+
+/// Check the one-based attempt number without overflowing a machine-sized
+/// retry limit. An invalid event must never authorize a successful result.
+#[total]
+pub fn in_budget(attempt: usize, limit: usize) -> bool
+    ensures { result ≡ specs.in_budget attempt limit }
+{
+    attempt > 0 && attempt - 1 <= limit
+}
+
+#[total]
+pub fn decide(outcome: Outcome, attempt: usize, limit: usize, stopped: bool) -> Action
+    ensures { result ≡ specs.disposition outcome attempt limit stopped }
+{
+    if !in_budget(attempt, limit) {
+        return Action::Error;
+    }
+    match outcome {
+        Outcome::Passed => {
+            if attempt > 1 { Action::Flaky } else { Action::Accept }
+        }
+        Outcome::TryIo => Action::Redirect,
+        Outcome::Cancelled => Action::Interrupt,
+        Outcome::MissingId | Outcome::IncompleteMessage | Outcome::Infrastructure => Action::Error,
+        _ => {
+            if retry(attempt, limit, stopped) { Action::Repeat } else { Action::Reject }
+        }
+    }
+}
+
+/// Halt admission, leaving already reserved slots to be drained.
+#[total]
+pub fn halt(action: Action, fast: bool, strict: bool) -> bool
+    ensures { result ≡ specs.halt action fast strict }
+{
+    match action {
+        Action::Interrupt => true,
+        Action::Reject | Action::Error => fast,
+        Action::Flaky => fast && strict,
+        _ => false,
+    }
+}
+
+/// The only event that may be consumed by this logical test. A closed
+/// ticket represents both queued and completed tests. Only dispatch opens it.
+#[derive(Clone, Copy)]
+pub enum Ticket {
+    Closed,
+    Plain(usize),
+    Io(usize),
+}
+
+/// The scheduler and the offline reviewer consume the same transitions.
+/// None rejects stale, repeated or impossible observations. Some(Closed)
+/// authorizes accounting for exactly one completed test.
+#[total]
+pub fn advance(ticket: Ticket, attempt: usize, io: bool, limit: usize, action: Action) -> Option<Ticket>
+    ensures { result ≡ specs.advance ticket attempt io limit action }
+{
+    if limit > 100 || !in_budget(attempt, limit) {
+        return None;
+    }
+    let current = match ticket {
+        Ticket::Closed => false,
+        Ticket::Plain(n) => !io && n == attempt,
+        Ticket::Io(n) => io && n == attempt,
+    };
+    if !current {
+        return None;
+    }
+    match action {
+        Action::Redirect => {
+            if io { None } else { Some(Ticket::Io(attempt)) }
+        }
+        Action::Repeat => {
+            if attempt > limit { None } else { Some(Ticket::Plain(attempt + 1)) }
+        }
+        _ => Some(Ticket::Closed),
+    }
+}
